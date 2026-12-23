@@ -1,0 +1,1 @@
+export { AnimatedBackground, AppBackground } from '@/components/layout/animated-background'

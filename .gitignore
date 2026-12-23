@@ -1,0 +1,56 @@
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python (FastAPI, Alembic, setuptools) ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+.eggs/
+pip-wheel-metadata/
+build/
+dist/
+*.whl
+
+# Test & lint (pytest, ruff)
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Type checkers (if added later)
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pytype/
+
+# --- Node / frontend (Vite, React, TypeScript) ---
+node_modules/
+dist-ssr/
+*.tsbuildinfo
+
+# --- OS & editor noise ---
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE (keep committed project config such as .cursor/rules if present)
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Local agent / tooling state
+.claude/
