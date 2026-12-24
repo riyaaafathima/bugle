@@ -18,6 +18,8 @@ from bugle.modules.code_intelligence.domain.languages import (
     detect_language,
     file_extension,
 )
+from bugle.modules.code_intelligence.domain.source import SourcePosition
+from bugle.modules.code_intelligence.domain.symbols import Symbol, SymbolKind, symbol_id
 
 __all__ = [
     "BINARY_SNIFF_BYTES",
@@ -29,7 +31,11 @@ __all__ = [
     "Language",
     "SkipReason",
     "SkippedPath",
+    "SourcePosition",
+    "Symbol",
+    "SymbolKind",
     "detect_language",
     "file_extension",
     "looks_binary",
+    "symbol_id",
 ]

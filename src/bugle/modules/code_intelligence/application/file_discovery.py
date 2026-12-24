@@ -9,6 +9,10 @@ from pathlib import Path
 from types import MappingProxyType
 
 from bugle.modules.code_intelligence.application.exceptions import FileDiscoveryError
+from bugle.modules.code_intelligence.application.workspace_files import (
+    DIRECTORY_FLAGS,
+    FILE_FLAGS,
+)
 from bugle.modules.code_intelligence.domain import (
     BINARY_SNIFF_BYTES,
     DiscoveredFile,
@@ -26,10 +30,6 @@ from bugle.modules.repository.application import RepositoryWorkspace
 DEFAULT_MAX_FILE_SIZE_BYTES = 1024 * 1024
 DEFAULT_MAX_FILES = 100_000
 DEFAULT_MAX_SKIPPED_SAMPLES = 1_000
-
-_NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_FILE_FLAGS = os.O_RDONLY | _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0)
-_DIRECTORY_FLAGS = os.O_RDONLY | _NO_FOLLOW | getattr(os, "O_DIRECTORY", 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +128,7 @@ class FileDiscovery:
         self, dir_fd: int, path: str, name: str, collector: "_Collector"
     ) -> tuple[int, str, _Listing] | None:
         try:
-            child_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=dir_fd)
+            child_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
         except OSError as exc:
             collector.skip(path, _open_failure_reason(exc))
             return None
@@ -144,7 +144,7 @@ class FileDiscovery:
         self, dir_fd: int, path: str, name: str, collector: "_Collector"
     ) -> None:
         try:
-            fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
+            fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
         except OSError as exc:
             collector.skip(path, _open_failure_reason(exc))
             return
@@ -204,7 +204,7 @@ class _Collector:
 
 def _open_root(root: Path) -> int:
     try:
-        return os.open(root, _DIRECTORY_FLAGS)
+        return os.open(root, DIRECTORY_FLAGS)
     except OSError as exc:
         raise FileDiscoveryError() from exc
 
