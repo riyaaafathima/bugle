@@ -13,6 +13,20 @@ from bugle.modules.code_intelligence.infrastructure.grammar_registry import (
     GrammarRegistry,
     default_grammar_registry,
 )
+from bugle.modules.code_intelligence.infrastructure.graph_reconstruction import (
+    reconstruct_code_graph,
+)
+from bugle.modules.code_intelligence.infrastructure.graph_store import (
+    GRAPH_JOB_UNIQUE,
+    SqlAlchemyGraphStore,
+)
+from bugle.modules.code_intelligence.infrastructure.models import (
+    CodeGraphDiagnosticModel,
+    CodeGraphEdgeModel,
+    CodeGraphModel,
+    CodeGraphNodeModel,
+    DiagnosticSubjectType,
+)
 from bugle.modules.code_intelligence.infrastructure.python_references import (
     PythonReferenceRules,
 )
@@ -41,11 +55,17 @@ from bugle.modules.code_intelligence.infrastructure.tree_sitter_parser import (
 )
 
 __all__ = [
+    "GRAPH_JOB_UNIQUE",
     "JAVASCRIPT_GRAMMAR",
     "MAX_DIAGNOSTICS",
     "PYTHON_GRAMMAR",
     "TSX_GRAMMAR",
     "TYPESCRIPT_GRAMMAR",
+    "CodeGraphDiagnosticModel",
+    "CodeGraphEdgeModel",
+    "CodeGraphModel",
+    "CodeGraphNodeModel",
+    "DiagnosticSubjectType",
     "EcmaScriptReferenceRules",
     "EcmaScriptSymbolRules",
     "Grammar",
@@ -53,6 +73,7 @@ __all__ = [
     "PythonReferenceRules",
     "PythonSymbolRules",
     "ReferenceRules",
+    "SqlAlchemyGraphStore",
     "SymbolRecorder",
     "SymbolRules",
     "TreeSitterParser",
@@ -62,4 +83,5 @@ __all__ = [
     "default_grammar_registry",
     "default_reference_extractors",
     "default_symbol_extractors",
+    "reconstruct_code_graph",
 ]

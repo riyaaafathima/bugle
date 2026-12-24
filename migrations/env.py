@@ -3,6 +3,7 @@ from logging.config import fileConfig
 from alembic import context
 
 import bugle.modules.analysis.infrastructure.models
+import bugle.modules.code_intelligence.infrastructure.models
 import bugle.modules.repository.infrastructure.models  # noqa: F401
 from bugle.core.settings import get_settings
 from bugle.infrastructure.database import Base, get_engine

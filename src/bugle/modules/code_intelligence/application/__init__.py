@@ -6,11 +6,14 @@ from bugle.modules.code_intelligence.application.build_graph import (
 )
 from bugle.modules.code_intelligence.application.exceptions import (
     CodeIntelligenceError,
+    CorruptCodeGraphError,
     FileDiscoveryError,
+    GraphSnapshotExistsError,
     ParserInitializationError,
     ParsingError,
     SourceParsingError,
     SourceReadError,
+    UnsupportedGraphFormatError,
     UnsupportedLanguageError,
 )
 from bugle.modules.code_intelligence.application.extract_relationships import (
@@ -22,6 +25,12 @@ from bugle.modules.code_intelligence.application.file_discovery import (
     DEFAULT_MAX_FILES,
     FileDiscovery,
     FileDiscoveryOptions,
+)
+from bugle.modules.code_intelligence.application.graph_store import (
+    GRAPH_FORMAT_VERSION,
+    SUPPORTED_GRAPH_FORMAT_VERSIONS,
+    GraphSnapshot,
+    GraphStore,
 )
 from bugle.modules.code_intelligence.application.parse_files import ParseFiles
 from bugle.modules.code_intelligence.application.parsing import (
@@ -43,6 +52,15 @@ from bugle.modules.code_intelligence.application.references import (
     RelationshipExtractionResult,
     SourceReferences,
 )
+from bugle.modules.code_intelligence.application.stage_diagnostics import (
+    SYMBOL_EXTRACTION_FAILURE,
+    DiagnosticStage,
+    StageDiagnostic,
+    collect_stage_diagnostics,
+    json_from_frozen,
+    relationship_to_json,
+    symbol_to_json,
+)
 from bugle.modules.code_intelligence.application.symbol_extraction import (
     ExtractionDiagnostic,
     ExtractionDiagnosticKind,
@@ -55,8 +73,13 @@ from bugle.modules.code_intelligence.application.symbol_extraction import (
 __all__ = [
     "DEFAULT_MAX_FILES",
     "DEFAULT_MAX_FILE_SIZE_BYTES",
+    "GRAPH_FORMAT_VERSION",
+    "SUPPORTED_GRAPH_FORMAT_VERSIONS",
+    "SYMBOL_EXTRACTION_FAILURE",
     "CallSite",
     "CodeIntelligenceError",
+    "CorruptCodeGraphError",
+    "DiagnosticStage",
     "ExtractRelationships",
     "ExtractSymbols",
     "ExtractionDiagnostic",
@@ -69,6 +92,9 @@ __all__ = [
     "GraphBuilder",
     "GraphDiagnostic",
     "GraphDiagnosticKind",
+    "GraphSnapshot",
+    "GraphSnapshotExistsError",
+    "GraphStore",
     "LocalBinding",
     "ParseFailure",
     "ParseFailureReason",
@@ -86,10 +112,16 @@ __all__ = [
     "SourcePosition",
     "SourceReadError",
     "SourceReferences",
+    "StageDiagnostic",
     "SymbolExtractionFailure",
     "SymbolExtractionResult",
     "SymbolExtractor",
     "SyntaxDiagnostic",
     "SyntaxDiagnosticKind",
+    "UnsupportedGraphFormatError",
     "UnsupportedLanguageError",
+    "collect_stage_diagnostics",
+    "json_from_frozen",
+    "relationship_to_json",
+    "symbol_to_json",
 ]

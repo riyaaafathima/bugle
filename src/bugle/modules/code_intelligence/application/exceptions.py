@@ -1,8 +1,36 @@
+from uuid import UUID
+
 from bugle.modules.code_intelligence.domain import Language
 
 
 class CodeIntelligenceError(Exception):
     """Base error for code intelligence logic."""
+
+
+class GraphSnapshotExistsError(CodeIntelligenceError):
+    """Raised when an analysis job already has a persisted graph snapshot."""
+
+    def __init__(self, analysis_job_id: UUID) -> None:
+        self.analysis_job_id = analysis_job_id
+        super().__init__(
+            f"A code graph snapshot already exists for analysis job {analysis_job_id}."
+        )
+
+
+class UnsupportedGraphFormatError(CodeIntelligenceError):
+    """Raised when a stored graph uses a format version this release cannot load."""
+
+    def __init__(self, format_version: int) -> None:
+        self.format_version = format_version
+        super().__init__(f"Graph format version {format_version} is not supported.")
+
+
+class CorruptCodeGraphError(CodeIntelligenceError):
+    """Raised when persisted graph data cannot be reconstructed into a valid graph."""
+
+    def __init__(self, graph_id: UUID) -> None:
+        self.graph_id = graph_id
+        super().__init__(f"Stored code graph {graph_id} is corrupt.")
 
 
 class FileDiscoveryError(CodeIntelligenceError):
