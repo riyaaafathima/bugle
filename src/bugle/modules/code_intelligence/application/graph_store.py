@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
-
 from bugle.modules.code_intelligence.application.stage_diagnostics import (
     StageDiagnostic,
 )
@@ -55,7 +54,7 @@ class GraphStore(Protocol):
         Raises ``UnsupportedGraphFormatError`` if the stored format version is
         not in ``SUPPORTED_GRAPH_FORMAT_VERSIONS``. Raises
         ``CorruptCodeGraphError`` if persisted rows cannot be reconstructed
-        into a valid ``CodeGraph``. Reconstruction uses the existing
-        ``CodeGraph`` constructor.
+        into a valid ``CodeGraph`` and diagnostic sequence. Reconstruction uses
+        the existing ``CodeGraph`` constructor.
         """
         ...

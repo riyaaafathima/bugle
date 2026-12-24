@@ -19,7 +19,6 @@ from bugle.modules.code_intelligence.application.stage_diagnostics import (
 )
 from bugle.modules.code_intelligence.domain import CodeGraph
 from bugle.modules.code_intelligence.infrastructure.graph_mappers import (
-    diagnostic_to_domain,
     diagnostic_to_model,
     edge_to_model,
     graph_header_to_model,
@@ -27,6 +26,7 @@ from bugle.modules.code_intelligence.infrastructure.graph_mappers import (
 )
 from bugle.modules.code_intelligence.infrastructure.graph_reconstruction import (
     reconstruct_code_graph,
+    reconstruct_stage_diagnostics,
 )
 from bugle.modules.code_intelligence.infrastructure.models import (
     CodeGraphDiagnosticModel,
@@ -78,41 +78,40 @@ class SqlAlchemyGraphStore:
         if header is None:
             return None
 
-        nodes = self._session.scalars(
-            select(CodeGraphNodeModel)
-            .where(CodeGraphNodeModel.graph_id == header.id)
-            .order_by(
-                CodeGraphNodeModel.path,
-                CodeGraphNodeModel.start_line,
-                CodeGraphNodeModel.start_column,
-                CodeGraphNodeModel.symbol_id,
-            )
-        ).all()
-        edges = self._session.scalars(
-            select(CodeGraphEdgeModel)
-            .where(CodeGraphEdgeModel.graph_id == header.id)
-            .order_by(
-                CodeGraphEdgeModel.path,
-                CodeGraphEdgeModel.start_line,
-                CodeGraphEdgeModel.start_column,
-                CodeGraphEdgeModel.relationship_id,
-            )
-        ).all()
-        diagnostics = self._session.scalars(
-            select(CodeGraphDiagnosticModel)
-            .where(CodeGraphDiagnosticModel.graph_id == header.id)
-            .order_by(CodeGraphDiagnosticModel.ordinal)
-        ).all()
-        if len(diagnostics) != header.diagnostic_count:
-            raise CorruptCodeGraphError(header.id)
         try:
-            reconstructed = tuple(diagnostic_to_domain(row) for row in diagnostics)
-        except (TypeError, ValueError, KeyError) as exc:
+            nodes = self._session.scalars(
+                select(CodeGraphNodeModel)
+                .where(CodeGraphNodeModel.graph_id == header.id)
+                .order_by(
+                    CodeGraphNodeModel.path,
+                    CodeGraphNodeModel.start_line,
+                    CodeGraphNodeModel.start_column,
+                    CodeGraphNodeModel.symbol_id,
+                )
+            ).all()
+            edges = self._session.scalars(
+                select(CodeGraphEdgeModel)
+                .where(CodeGraphEdgeModel.graph_id == header.id)
+                .order_by(
+                    CodeGraphEdgeModel.path,
+                    CodeGraphEdgeModel.start_line,
+                    CodeGraphEdgeModel.start_column,
+                    CodeGraphEdgeModel.relationship_id,
+                )
+            ).all()
+            diagnostics = self._session.scalars(
+                select(CodeGraphDiagnosticModel)
+                .where(CodeGraphDiagnosticModel.graph_id == header.id)
+                .order_by(CodeGraphDiagnosticModel.ordinal)
+            ).all()
+        except LookupError as exc:
+            # SQLAlchemy Enum raises LookupError while hydrating unknown values,
+            # before diagnostic_to_domain() or reconstruct_code_graph() run.
             raise CorruptCodeGraphError(header.id) from exc
         return GraphSnapshot(
             analysis_job_id=header.analysis_job_id,
             graph=reconstruct_code_graph(header, nodes, edges),
-            diagnostics=reconstructed,
+            diagnostics=reconstruct_stage_diagnostics(header, diagnostics),
         )
 
     def _insert_snapshot(

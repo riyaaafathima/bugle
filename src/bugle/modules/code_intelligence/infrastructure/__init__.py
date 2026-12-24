@@ -15,6 +15,7 @@ from bugle.modules.code_intelligence.infrastructure.grammar_registry import (
 )
 from bugle.modules.code_intelligence.infrastructure.graph_reconstruction import (
     reconstruct_code_graph,
+    reconstruct_stage_diagnostics,
 )
 from bugle.modules.code_intelligence.infrastructure.graph_store import (
     GRAPH_JOB_UNIQUE,
@@ -84,4 +85,5 @@ __all__ = [
     "default_reference_extractors",
     "default_symbol_extractors",
     "reconstruct_code_graph",
+    "reconstruct_stage_diagnostics",
 ]

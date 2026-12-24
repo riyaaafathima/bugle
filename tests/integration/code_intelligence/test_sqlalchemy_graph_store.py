@@ -11,11 +11,13 @@ from bugle.modules.analysis.domain import AnalysisJob
 from bugle.modules.analysis.infrastructure import SqlAlchemyAnalysisJobStore
 from bugle.modules.code_intelligence.application import (
     GRAPH_FORMAT_VERSION,
+    CorruptCodeGraphError,
     DiagnosticStage,
     GraphSnapshot,
     GraphSnapshotExistsError,
     StageDiagnostic,
     UnsupportedGraphFormatError,
+    symbol_to_json,
 )
 from bugle.modules.code_intelligence.domain import (
     CodeGraph,
@@ -194,7 +196,7 @@ def _diagnostics() -> tuple[StageDiagnostic, ...]:
             start=RUN.start,
             end=RUN.end,
             subject_id=RUN.id,
-            context={"symbol": {"id": RUN.id, "name": RUN.name}},
+            context={"symbol": symbol_to_json(RUN)},
         ),
     )
 
@@ -366,7 +368,7 @@ class TestDuplicateAndIntegrity:
             code="orphan_node",
             path="app.py",
             subject_id=RUN.id,
-            context={"symbol": {"id": RUN.id}},
+            context={"symbol": symbol_to_json(RUN)},
         )
         # Break the stored code after construction so the CHECK fails on insert.
         object.__setattr__(invalid, "code", "Not_Valid")
@@ -456,3 +458,30 @@ class TestRetrieval:
         )
         assert store.get_by_analysis_job_id(missing_job_id) is None
         db_session.execute(text("SELECT 1"))
+
+    def test_invalid_enum_hydration_raises_corrupt_graph_error(
+        self,
+        store: SqlAlchemyGraphStore,
+        db_session: Session,
+        analysis_job_id: UUID,
+    ) -> None:
+        store.save(analysis_job_id, _graph(), _diagnostics())
+        header = _header(db_session, analysis_job_id)
+        assert header is not None
+        db_session.execute(
+            text("ALTER TABLE code_graph_diagnostics DROP CONSTRAINT diagnostic_stage")
+        )
+        db_session.execute(
+            text(
+                "UPDATE code_graph_diagnostics SET stage = 'not_a_stage' "
+                "WHERE graph_id = :graph_id AND ordinal = 0"
+            ),
+            {"graph_id": header.id},
+        )
+        db_session.expire_all()
+
+        with pytest.raises(CorruptCodeGraphError) as exc_info:
+            store.get_by_analysis_job_id(analysis_job_id)
+
+        assert exc_info.value.graph_id == header.id
+        assert isinstance(exc_info.value.__cause__, LookupError)
