@@ -3,8 +3,18 @@ from bugle.modules.analysis.application import RunAnalysisJob
 from bugle.modules.analysis.infrastructure.unit_of_work import (
     SqlAlchemyAnalysisUnitOfWorkFactory,
 )
-from bugle.modules.code_intelligence.application import FileDiscovery, ParseFiles
-from bugle.modules.code_intelligence.infrastructure import TreeSitterParser
+from bugle.modules.code_intelligence.application import (
+    ExtractRelationships,
+    ExtractSymbols,
+    FileDiscovery,
+    GraphBuilder,
+    ParseFiles,
+)
+from bugle.modules.code_intelligence.infrastructure import (
+    TreeSitterParser,
+    default_reference_extractors,
+    default_symbol_extractors,
+)
 from bugle.modules.repository.application import CloneRepository
 from bugle.modules.repository.infrastructure import (
     SubprocessGitClient,
@@ -23,4 +33,7 @@ def build_run_analysis_job(settings: Settings | None = None) -> RunAnalysisJob:
         git_client,
         FileDiscovery(),
         ParseFiles(TreeSitterParser()),
+        ExtractSymbols(default_symbol_extractors()),
+        ExtractRelationships(default_reference_extractors()),
+        GraphBuilder(),
     )

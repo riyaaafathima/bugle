@@ -1,6 +1,6 @@
 import copy
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -18,14 +18,38 @@ from bugle.modules.analysis.domain import (
 )
 from bugle.modules.analysis.infrastructure import build_run_analysis_job
 from bugle.modules.code_intelligence.application import (
+    ExtractRelationships,
+    ExtractSymbols,
     FileDiscovery,
     FileDiscoveryError,
+    GraphBuilder,
+    GraphBuildResult,
+    GraphSnapshot,
+    GraphSnapshotExistsError,
     ParseFiles,
     ParseResult,
+    StageDiagnostic,
 )
 from bugle.modules.code_intelligence.application.parsing import ParsedFile
-from bugle.modules.code_intelligence.domain import DiscoveredFile, DiscoveryResult
-from bugle.modules.code_intelligence.infrastructure import TreeSitterParser
+from bugle.modules.code_intelligence.application.references import (
+    RelationshipExtractionResult,
+)
+from bugle.modules.code_intelligence.application.stage_diagnostics import (
+    collect_stage_diagnostics,
+)
+from bugle.modules.code_intelligence.application.symbol_extraction import (
+    SymbolExtractionResult,
+)
+from bugle.modules.code_intelligence.domain import (
+    CodeGraph,
+    DiscoveredFile,
+    DiscoveryResult,
+)
+from bugle.modules.code_intelligence.infrastructure import (
+    TreeSitterParser,
+    default_reference_extractors,
+    default_symbol_extractors,
+)
 from bugle.modules.repository.application import (
     CloneRepository,
     RemoteRepositoryNotFoundError,
@@ -50,6 +74,7 @@ SECRET = "fatal: https://x-access-token:ghs_secret@github.com /tmp/bugle-workspa
 class State:
     jobs: dict[UUID, AnalysisJob] = field(default_factory=dict)
     repositories: dict[UUID, Repository] = field(default_factory=dict)
+    graphs: dict[UUID, GraphSnapshot] = field(default_factory=dict)
 
 
 class InMemoryJobs:
@@ -76,8 +101,11 @@ class InMemoryJobs:
 class InMemoryRepositories:
     def __init__(self, state: State) -> None:
         self._state = state
+        self.fail_on_save = False
 
     def save(self, repository: Repository) -> None:
+        if self.fail_on_save:
+            raise RuntimeError(SECRET)
         self._state.repositories[repository.id] = repository
 
     def get_by_id(self, repository_id: UUID) -> Repository | None:
@@ -87,10 +115,38 @@ class InMemoryRepositories:
         return None
 
 
+class InMemoryGraphs:
+    def __init__(self, state: State) -> None:
+        self._state = state
+        self.error: Exception | None = None
+        self.calls: list[tuple[UUID, CodeGraph, tuple[StageDiagnostic, ...]]] = []
+
+    def save(
+        self,
+        analysis_job_id: UUID,
+        graph: CodeGraph,
+        diagnostics: Sequence[StageDiagnostic],
+    ) -> None:
+        self.calls.append((analysis_job_id, graph, tuple(diagnostics)))
+        if self.error is not None:
+            raise self.error
+        if analysis_job_id in self._state.graphs:
+            raise GraphSnapshotExistsError(analysis_job_id)
+        self._state.graphs[analysis_job_id] = GraphSnapshot(
+            analysis_job_id=analysis_job_id,
+            graph=graph,
+            diagnostics=tuple(diagnostics),
+        )
+
+    def get_by_analysis_job_id(self, analysis_job_id: UUID) -> GraphSnapshot | None:
+        return self._state.graphs.get(analysis_job_id)
+
+
 @dataclass
 class FakeUnitOfWork:
     jobs: InMemoryJobs
     repositories: InMemoryRepositories
+    graphs: InMemoryGraphs
 
 
 class FakeTransactions:
@@ -102,17 +158,30 @@ class FakeTransactions:
         self.commits = 0
         self.fail_on_save: Callable[[AnalysisJob], bool] = lambda _job: False
         self.fail_on_enter = False
+        self.fail_graph_save: Exception | None = None
+        self.fail_repository_save = False
+        self.opened: list[FakeUnitOfWork] = []
 
     @contextmanager
     def __call__(self) -> Iterator[FakeUnitOfWork]:
         if self.fail_on_enter:
             raise RuntimeError("database unavailable")
-        working = copy.deepcopy(self.committed)
+        working = State(
+            jobs=dict(self.committed.jobs),
+            repositories=dict(self.committed.repositories),
+            graphs=dict(self.committed.graphs),
+        )
         jobs = InMemoryJobs(working)
         jobs.fail_on_save = self.fail_on_save
+        repositories = InMemoryRepositories(working)
+        repositories.fail_on_save = self.fail_repository_save
+        graphs = InMemoryGraphs(working)
+        graphs.error = self.fail_graph_save
+        uow = FakeUnitOfWork(jobs, repositories, graphs)
+        self.opened.append(uow)
         self.open_count += 1
         try:
-            yield FakeUnitOfWork(jobs, InMemoryRepositories(working))
+            yield uow
         finally:
             self.open_count -= 1
         self.committed = working
@@ -189,6 +258,65 @@ class RecordingParseFiles:
         return self.result
 
 
+class RecordingExtractSymbols:
+    def __init__(self, inner: ExtractSymbols | None = None) -> None:
+        self.inner = inner or ExtractSymbols(default_symbol_extractors())
+        self.parse_results: list[ParseResult] = []
+        self.result: SymbolExtractionResult | None = None
+        self.error: Exception | None = None
+        self.on_extract: Callable[[], None] = lambda: None
+
+    def extract(self, parse_result: ParseResult) -> SymbolExtractionResult:
+        self.parse_results.append(parse_result)
+        self.on_extract()
+        if self.error is not None:
+            raise self.error
+        self.result = self.inner.extract(parse_result)
+        return self.result
+
+
+class RecordingExtractRelationships:
+    def __init__(self, inner: ExtractRelationships | None = None) -> None:
+        self.inner = inner or ExtractRelationships(default_reference_extractors())
+        self.calls: list[tuple[ParseResult, SymbolExtractionResult]] = []
+        self.result: RelationshipExtractionResult | None = None
+        self.error: Exception | None = None
+        self.on_extract: Callable[[], None] = lambda: None
+
+    def extract(
+        self, parse_result: ParseResult, symbol_result: SymbolExtractionResult
+    ) -> RelationshipExtractionResult:
+        self.calls.append((parse_result, symbol_result))
+        self.on_extract()
+        if self.error is not None:
+            raise self.error
+        self.result = self.inner.extract(parse_result, symbol_result)
+        return self.result
+
+
+class RecordingGraphBuilder:
+    def __init__(self, inner: GraphBuilder | None = None) -> None:
+        self.inner = inner or GraphBuilder()
+        self.calls: list[
+            tuple[SymbolExtractionResult, RelationshipExtractionResult]
+        ] = []
+        self.result: GraphBuildResult | None = None
+        self.error: Exception | None = None
+        self.on_build: Callable[[], None] = lambda: None
+
+    def build(
+        self,
+        symbols: SymbolExtractionResult,
+        relationships: RelationshipExtractionResult,
+    ) -> GraphBuildResult:
+        self.calls.append((symbols, relationships))
+        self.on_build()
+        if self.error is not None:
+            raise self.error
+        self.result = self.inner.build(symbols, relationships)
+        return self.result
+
+
 class BuggyParser:
     def supports(self, file: DiscoveredFile) -> bool:
         return True
@@ -219,6 +347,9 @@ class Harness:
     commits: FakeCommitResolver
     discovery: RecordingDiscovery
     parse_files: RecordingParseFiles
+    extract_symbols: RecordingExtractSymbols
+    extract_relationships: RecordingExtractRelationships
+    graph_builder: RecordingGraphBuilder
     repository: Repository
     other_repository: Repository
     job: AnalysisJob
@@ -233,6 +364,9 @@ class Harness:
             self.commits,
             self.discovery,
             self.parse_files,
+            self.extract_symbols,
+            self.extract_relationships,
+            self.graph_builder,
             clock=lambda: self.now,
         )
 
@@ -270,6 +404,9 @@ def harness(tmp_path: Path) -> Harness:
         commits=FakeCommitResolver(),
         discovery=RecordingDiscovery(),
         parse_files=RecordingParseFiles(),
+        extract_symbols=RecordingExtractSymbols(),
+        extract_relationships=RecordingExtractRelationships(),
+        graph_builder=RecordingGraphBuilder(),
         repository=repository,
         other_repository=other,
         job=job,
@@ -285,6 +422,7 @@ def assert_failed_safely(harness: Harness, code: str, message: str) -> None:
     assert "/tmp" not in message
     assert job.finished_at == harness.now
     assert harness.stored_repository().status is RepositoryStatus.PENDING
+    assert harness.job.id not in harness.transactions.committed.graphs
     assert harness.workspaces.entries() == []
     assert harness.transactions.open_count == 0
 
@@ -296,13 +434,17 @@ class TestSuccessfulRun:
         job = harness.stored_job()
         assert result == job
         assert job.status is AnalysisJobStatus.SUCCEEDED
-        assert job.stage is AnalysisStage.PARSING
+        assert job.stage is AnalysisStage.BUILDING_GRAPH
         assert job.attempt == 1
         assert job.commit_sha == COMMIT_SHA
         assert job.started_at == harness.now
         assert job.finished_at == harness.now
         assert job.error_code is None and job.error_message is None
         assert [url for url, _ in harness.git.calls] == [CANONICAL_URL]
+        snapshot = harness.transactions.committed.graphs[harness.job.id]
+        assert snapshot.analysis_job_id == harness.job.id
+        assert harness.graph_builder.result is not None
+        assert snapshot.graph == harness.graph_builder.result.graph
 
     def test_marks_only_its_repository_ready(self, harness: Harness) -> None:
         other_jobs_before = {
@@ -373,7 +515,7 @@ class TestSuccessfulRun:
         assert running.stage is AnalysisStage.CLONING
         assert running.attempt == 1
         assert running.heartbeat_at == harness.now
-        assert harness.transactions.commits == 4
+        assert harness.transactions.commits == 5
 
     def test_finish_time_never_precedes_start_from_another_clock(
         self, harness: Harness
@@ -478,6 +620,9 @@ class TestFailures:
         assert harness.stored_job().commit_sha is None
         assert harness.discovery.workspaces == []
         assert harness.parse_files.calls == []
+        assert harness.extract_symbols.parse_results == []
+        assert harness.extract_relationships.calls == []
+        assert harness.graph_builder.calls == []
 
     @pytest.mark.parametrize(
         "remote_url",
@@ -630,7 +775,7 @@ class TestDiscoveryAndParsing:
         assert [failure.path for failure in harness.parse_files.result.failures] == [
             "README.md"
         ]
-        assert harness.stored_job().stage is AnalysisStage.PARSING
+        assert harness.stored_job().stage is AnalysisStage.BUILDING_GRAPH
         assert not destination.exists()
 
     def test_repository_without_supported_source_files_still_succeeds(
@@ -653,6 +798,9 @@ class TestDiscoveryAndParsing:
         assert [failure.path for failure in harness.parse_files.result.failures] == [
             "README.md"
         ]
+        snapshot = harness.transactions.committed.graphs[harness.job.id]
+        assert snapshot.graph.nodes == ()
+        assert snapshot.graph.edges == ()
 
     def test_discovery_failure_fails_the_job_and_cleans_the_workspace(
         self, harness: Harness, caplog: pytest.LogCaptureFixture
@@ -668,6 +816,7 @@ class TestDiscoveryAndParsing:
         assert job.error_code == "discovery_failed"
         assert job.error_message == "The repository files could not be discovered."
         assert harness.parse_files.calls == []
+        assert harness.extract_symbols.parse_results == []
         assert harness.workspaces.entries() == []
         assert any(
             record.exc_info is not None
@@ -701,6 +850,324 @@ class TestDiscoveryAndParsing:
         assert harness.stored_job().stage is AnalysisStage.PARSING
         assert harness.discovery.result is not None
         assert harness.parse_files.result is None
+        assert harness.extract_symbols.parse_results == []
+
+
+class TestExtraction:
+    def test_extracts_symbols_then_relationships_during_building_graph(
+        self, harness: Harness
+    ) -> None:
+        observed: dict[str, object] = {}
+
+        def inspect_symbols() -> None:
+            observed["symbol_stage"] = harness.stored_job().stage
+            observed["symbol_open_transactions"] = harness.transactions.open_count
+            observed["parse_finished"] = harness.parse_files.result is not None
+
+        def inspect_relationships() -> None:
+            observed["relationship_stage"] = harness.stored_job().stage
+            observed["relationship_open_transactions"] = harness.transactions.open_count
+            observed["symbols_finished"] = harness.extract_symbols.result is not None
+
+        harness.extract_symbols.on_extract = inspect_symbols
+        harness.extract_relationships.on_extract = inspect_relationships
+
+        harness.run()
+
+        assert observed["parse_finished"] is True
+        assert observed["symbols_finished"] is True
+        assert observed["symbol_stage"] is AnalysisStage.BUILDING_GRAPH
+        assert observed["relationship_stage"] is AnalysisStage.BUILDING_GRAPH
+        assert observed["symbol_open_transactions"] == 0
+        assert observed["relationship_open_transactions"] == 0
+        assert harness.parse_files.result is not None
+        assert harness.extract_symbols.result is not None
+        assert harness.extract_symbols.parse_results == [harness.parse_files.result]
+        assert harness.extract_relationships.calls == [
+            (harness.parse_files.result, harness.extract_symbols.result)
+        ]
+        assert harness.extract_relationships.result is not None
+        assert harness.extract_symbols.result.files
+        assert harness.extract_relationships.result.relationships
+        assert harness.stored_job().status is AnalysisJobStatus.SUCCEEDED
+        assert harness.stored_job().stage is AnalysisStage.BUILDING_GRAPH
+        assert harness.workspaces.entries() == []
+
+    def test_extraction_diagnostics_do_not_fail_the_job(self, harness: Harness) -> None:
+        harness.extract_symbols.inner = ExtractSymbols({})
+
+        harness.run()
+
+        job = harness.stored_job()
+        assert job.status is AnalysisJobStatus.SUCCEEDED
+        assert harness.extract_symbols.result is not None
+        assert harness.extract_symbols.result.failures
+        assert harness.extract_relationships.result is not None
+
+    def test_unexpected_symbol_extraction_error_fails_the_job(
+        self, harness: Harness
+    ) -> None:
+        harness.extract_symbols.error = RuntimeError(SECRET)
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.stored_job().stage is AnalysisStage.BUILDING_GRAPH
+        assert harness.extract_relationships.calls == []
+        assert harness.graph_builder.calls == []
+
+    def test_unexpected_relationship_extraction_error_fails_the_job(
+        self, harness: Harness
+    ) -> None:
+        harness.extract_relationships.error = RuntimeError(SECRET)
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.stored_job().stage is AnalysisStage.BUILDING_GRAPH
+        assert harness.extract_symbols.result is not None
+        assert harness.extract_relationships.result is None
+        assert harness.graph_builder.calls == []
+
+
+class TestGraphConstruction:
+    def test_builds_graph_from_exact_extraction_results(self, harness: Harness) -> None:
+        observed: dict[str, object] = {}
+
+        def inspect_build() -> None:
+            observed["stage"] = harness.stored_job().stage
+            observed["open_transactions"] = harness.transactions.open_count
+            observed["relationships_finished"] = (
+                harness.extract_relationships.result is not None
+            )
+
+        harness.graph_builder.on_build = inspect_build
+
+        harness.run()
+
+        assert observed["relationships_finished"] is True
+        assert observed["stage"] is AnalysisStage.BUILDING_GRAPH
+        assert observed["open_transactions"] == 0
+        assert harness.extract_symbols.result is not None
+        assert harness.extract_relationships.result is not None
+        assert harness.graph_builder.calls == [
+            (harness.extract_symbols.result, harness.extract_relationships.result)
+        ]
+        assert harness.graph_builder.calls[0][0] is harness.extract_symbols.result
+        assert harness.graph_builder.calls[0][1] is harness.extract_relationships.result
+        assert harness.graph_builder.result is not None
+        assert harness.graph_builder.result.graph.nodes
+        assert harness.stored_job().status is AnalysisJobStatus.SUCCEEDED
+
+    def test_graph_construction_failure_fails_the_job_and_cleans_workspace(
+        self, harness: Harness
+    ) -> None:
+        harness.graph_builder.error = RuntimeError(SECRET)
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.stored_job().stage is AnalysisStage.BUILDING_GRAPH
+        assert harness.extract_relationships.result is not None
+        assert harness.graph_builder.result is None
+
+
+class TestDiagnosticCollection:
+    def test_collects_existing_stage_diagnostics_without_transforming_them(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, object] = {}
+        original = collect_stage_diagnostics
+
+        def wrapper(
+            symbols: SymbolExtractionResult,
+            relationships: RelationshipExtractionResult,
+            graph: GraphBuildResult,
+        ) -> tuple[StageDiagnostic, ...]:
+            captured["symbols"] = symbols
+            captured["relationships"] = relationships
+            captured["graph"] = graph
+            result = original(symbols, relationships, graph)
+            captured["result"] = result
+            return result
+
+        monkeypatch.setattr(
+            "bugle.modules.analysis.application.run_analysis_job.collect_stage_diagnostics",
+            wrapper,
+        )
+
+        harness.run()
+
+        assert captured["symbols"] is harness.extract_symbols.result
+        assert captured["relationships"] is harness.extract_relationships.result
+        assert captured["graph"] is harness.graph_builder.result
+        diagnostics = captured["result"]
+        assert isinstance(diagnostics, tuple)
+        snapshot = harness.transactions.committed.graphs[harness.job.id]
+        assert snapshot.diagnostics == diagnostics
+        success = harness.transactions.opened[-1]
+        assert success.graphs.calls[0][2] is diagnostics
+
+    def test_diagnostics_do_not_fail_the_job(self, harness: Harness) -> None:
+        harness.extract_symbols.inner = ExtractSymbols({})
+
+        harness.run()
+
+        job = harness.stored_job()
+        snapshot = harness.transactions.committed.graphs[harness.job.id]
+        assert job.status is AnalysisJobStatus.SUCCEEDED
+        assert snapshot.diagnostics
+        assert harness.stored_repository().status is RepositoryStatus.READY
+
+    def test_diagnostic_collection_failure_fails_the_job_and_cleans_workspace(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing_collect(*_args: object) -> tuple[StageDiagnostic, ...]:
+            raise RuntimeError(SECRET)
+
+        monkeypatch.setattr(
+            "bugle.modules.analysis.application.run_analysis_job.collect_stage_diagnostics",
+            failing_collect,
+        )
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.graph_builder.result is not None
+        assert harness.job.id not in harness.transactions.committed.graphs
+
+
+class TestGraphPersistence:
+    def test_saves_graph_and_diagnostics_on_the_success_unit_of_work(
+        self, harness: Harness
+    ) -> None:
+        harness.run()
+
+        success = harness.transactions.opened[-1]
+        assert len(success.graphs.calls) == 1
+        job_id, graph, diagnostics = success.graphs.calls[0]
+        assert job_id == harness.job.id
+        assert harness.graph_builder.result is not None
+        assert graph is harness.graph_builder.result.graph
+        snapshot = harness.transactions.committed.graphs[harness.job.id]
+        assert snapshot.graph == graph
+        assert snapshot.diagnostics == diagnostics
+        assert harness.stored_job().status is AnalysisJobStatus.SUCCEEDED
+        assert harness.stored_repository().status is RepositoryStatus.READY
+
+    def test_empty_graph_is_persisted(self, harness: Harness) -> None:
+        def clone_docs(remote_url: str, destination: Path) -> None:
+            harness.git.calls.append((remote_url, destination))
+            (destination / "README.md").write_text("payments api\n", encoding="utf-8")
+
+        harness.git.clone = clone_docs  # type: ignore[method-assign]
+
+        harness.run()
+
+        snapshot = harness.transactions.committed.graphs[harness.job.id]
+        assert harness.stored_job().status is AnalysisJobStatus.SUCCEEDED
+        assert snapshot.graph.nodes == ()
+        assert snapshot.graph.edges == ()
+
+    def test_duplicate_snapshot_fails_the_job(self, harness: Harness) -> None:
+        existing = GraphSnapshot(
+            analysis_job_id=harness.job.id,
+            graph=CodeGraph(),
+            diagnostics=(),
+        )
+        harness.transactions.committed.graphs[harness.job.id] = existing
+
+        harness.run()
+
+        job = harness.stored_job()
+        assert job.status is AnalysisJobStatus.FAILED
+        assert job.error_code == "internal_error"
+        assert job.error_message == (
+            "An internal error occurred while analysing the repository."
+        )
+        assert job.commit_sha is None
+        assert harness.stored_repository().status is RepositoryStatus.PENDING
+        assert harness.transactions.committed.graphs[harness.job.id] == existing
+        assert harness.workspaces.entries() == []
+        assert harness.transactions.open_count == 0
+
+    def test_graph_persistence_failure_rolls_back_success(
+        self, harness: Harness
+    ) -> None:
+        harness.transactions.fail_graph_save = RuntimeError(SECRET)
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.stored_job().commit_sha is None
+        assert harness.job.id not in harness.transactions.committed.graphs
+        persist = harness.transactions.opened[-2]
+        assert persist.graphs.calls
+
+    def test_repository_update_failure_rolls_back_graph_and_success(
+        self, harness: Harness
+    ) -> None:
+        harness.transactions.fail_repository_save = True
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.stored_job().status is AnalysisJobStatus.FAILED
+        assert harness.stored_job().commit_sha is None
+        assert harness.job.id not in harness.transactions.committed.graphs
+        persist = harness.transactions.opened[-2]
+        assert persist.graphs.calls
+        assert persist.jobs.get_by_id(harness.job.id) is not None
+
+    def test_failure_status_is_recorded_in_a_later_transaction(
+        self, harness: Harness
+    ) -> None:
+        harness.transactions.fail_graph_save = GraphSnapshotExistsError(harness.job.id)
+
+        harness.run()
+
+        assert harness.stored_job().status is AnalysisJobStatus.FAILED
+        persist, failure = harness.transactions.opened[-2:]
+        assert persist.graphs.calls
+        assert persist is not failure
+        assert failure.jobs.get_by_id(harness.job.id) is not None
+        failed = failure.jobs.get_by_id(harness.job.id)
+        assert failed is not None
+        assert failed.status is AnalysisJobStatus.FAILED
+
+    def test_graph_persistence_failure_still_cleans_the_workspace(
+        self, harness: Harness
+    ) -> None:
+        harness.transactions.fail_graph_save = RuntimeError(SECRET)
+
+        harness.run()
+
+        assert harness.workspaces.entries() == []
+        assert harness.stored_repository().status is RepositoryStatus.PENDING
 
 
 def test_production_wiring_builds_without_touching_the_database(

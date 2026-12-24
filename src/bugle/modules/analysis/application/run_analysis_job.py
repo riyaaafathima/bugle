@@ -15,9 +15,27 @@ from bugle.modules.analysis.domain import (
     AnalysisJobStatus,
     AnalysisStage,
 )
+from bugle.modules.code_intelligence.application.build_graph import (
+    GraphBuilder,
+    GraphBuildResult,
+)
+from bugle.modules.code_intelligence.application.extract_relationships import (
+    ExtractRelationships,
+)
+from bugle.modules.code_intelligence.application.extract_symbols import ExtractSymbols
 from bugle.modules.code_intelligence.application.file_discovery import FileDiscovery
 from bugle.modules.code_intelligence.application.parse_files import ParseFiles
 from bugle.modules.code_intelligence.application.parsing import ParseResult
+from bugle.modules.code_intelligence.application.references import (
+    RelationshipExtractionResult,
+)
+from bugle.modules.code_intelligence.application.stage_diagnostics import (
+    StageDiagnostic,
+    collect_stage_diagnostics,
+)
+from bugle.modules.code_intelligence.application.symbol_extraction import (
+    SymbolExtractionResult,
+)
 from bugle.modules.code_intelligence.domain import DiscoveryResult
 from bugle.modules.repository.application import (
     CloneRepository,
@@ -36,20 +54,25 @@ def _utc_now() -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class AnalysisExecution:
-    """In-memory outcome of clone, discovery and parsing for later stages."""
+    """In-memory outcome of the analysis pipeline before persistence."""
 
     commit_sha: str
     discovery: DiscoveryResult
     parse_result: ParseResult
+    symbols: SymbolExtractionResult
+    relationships: RelationshipExtractionResult
+    graph: GraphBuildResult
+    diagnostics: tuple[StageDiagnostic, ...]
 
 
 class RunAnalysisJob:
-    """Execute one queued analysis job through cloning, discovery and parsing.
+    """Execute one queued analysis job through graph persistence.
 
     Every database step is its own short transaction; none is open while the
-    repository is cloned, discovered or parsed. The runner owns the workspace
-    for the whole analysis execution scope and removes it when that scope ends,
-    whether it succeeds or fails.
+    repository is cloned, discovered, parsed, extracted or built into a graph.
+    Graph persistence, job success and repository readiness share one
+    transaction. The runner owns the workspace for the whole analysis execution
+    scope and removes it when that scope ends, whether it succeeds or fails.
     """
 
     def __init__(
@@ -60,6 +83,9 @@ class RunAnalysisJob:
         commits: CommitResolver,
         discovery: FileDiscovery,
         parse_files: ParseFiles,
+        extract_symbols: ExtractSymbols,
+        extract_relationships: ExtractRelationships,
+        graph_builder: GraphBuilder,
         *,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
@@ -69,6 +95,9 @@ class RunAnalysisJob:
         self._commits = commits
         self._discovery = discovery
         self._parse_files = parse_files
+        self._extract_symbols = extract_symbols
+        self._extract_relationships = extract_relationships
+        self._graph_builder = graph_builder
         self._clock = clock
 
     def run(self, job_id: UUID) -> AnalysisJob | None:
@@ -83,7 +112,7 @@ class RunAnalysisJob:
             if repository is None:
                 raise RepositoryNotFoundError(job.repository_id)
             execution = self._execute(job, repository)
-            return self._succeed(job, execution.commit_sha)
+            return self._succeed(job, execution)
         except Exception as exc:
             failure = classify_failure(exc)
             if failure is INTERNAL_ERROR:
@@ -111,10 +140,19 @@ class RunAnalysisJob:
             discovery = self._discovery.discover(workspace)
             self._enter_stage(job, AnalysisStage.PARSING)
             parse_result = self._parse_files.parse(workspace, discovery)
+            self._enter_stage(job, AnalysisStage.BUILDING_GRAPH)
+            symbols = self._extract_symbols.extract(parse_result)
+            relationships = self._extract_relationships.extract(parse_result, symbols)
+            graph = self._graph_builder.build(symbols, relationships)
+            diagnostics = collect_stage_diagnostics(symbols, relationships, graph)
             return AnalysisExecution(
                 commit_sha=commit_sha,
                 discovery=discovery,
                 parse_result=parse_result,
+                symbols=symbols,
+                relationships=relationships,
+                graph=graph,
+                diagnostics=diagnostics,
             )
 
     def _enter_stage(self, job: AnalysisJob, stage: AnalysisStage) -> None:
@@ -124,12 +162,15 @@ class RunAnalysisJob:
                 raise RuntimeError(f"Analysis job {job.id} is no longer running.")
             uow.jobs.save(current.enter_stage(stage, now=self._clock()))
 
-    def _succeed(self, job: AnalysisJob, commit_sha: str) -> AnalysisJob | None:
+    def _succeed(
+        self, job: AnalysisJob, execution: AnalysisExecution
+    ) -> AnalysisJob | None:
         with self._transactions() as uow:
             current = uow.jobs.get_by_id(job.id)
             if current is None or current.status is not AnalysisJobStatus.RUNNING:
                 return current
-            completed = current.record_commit(commit_sha).succeed(
+            uow.graphs.save(job.id, execution.graph.graph, execution.diagnostics)
+            completed = current.record_commit(execution.commit_sha).succeed(
                 now=self._finish_time(current)
             )
             uow.jobs.save(completed)

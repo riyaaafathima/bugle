@@ -1,11 +1,11 @@
 import os
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import Engine, create_engine, delete
+from sqlalchemy import Engine, create_engine, delete, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from bugle.infrastructure.database import session_scope
@@ -15,8 +15,23 @@ from bugle.modules.analysis.infrastructure import (
     SqlAlchemyAnalysisJobStore,
     SqlAlchemyAnalysisUnitOfWorkFactory,
 )
-from bugle.modules.code_intelligence.application import FileDiscovery, ParseFiles
-from bugle.modules.code_intelligence.infrastructure import TreeSitterParser
+from bugle.modules.code_intelligence.application import (
+    ExtractRelationships,
+    ExtractSymbols,
+    FileDiscovery,
+    GraphBuilder,
+    GraphSnapshot,
+    ParseFiles,
+    StageDiagnostic,
+)
+from bugle.modules.code_intelligence.domain import CodeGraph
+from bugle.modules.code_intelligence.infrastructure import (
+    CodeGraphModel,
+    SqlAlchemyGraphStore,
+    TreeSitterParser,
+    default_reference_extractors,
+    default_symbol_extractors,
+)
 from bugle.modules.repository.application import CloneRepository
 from bugle.modules.repository.domain import Repository, RepositoryStatus
 from bugle.modules.repository.infrastructure import (
@@ -66,6 +81,12 @@ class LocalMirrorGitClient:
         if self.resolve_error is not None:
             raise self.resolve_error
         return self._git.resolve_head(repository_path)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def require_code_graphs_table(database_engine: Engine) -> None:
+    if not inspect(database_engine).has_table("code_graphs"):
+        pytest.skip("code_graphs table missing; run `alembic upgrade head`")
 
 
 @pytest.fixture
@@ -124,6 +145,20 @@ def _load(
         )
 
 
+def _load_graph(sessions: sessionmaker[Session], job_id: UUID) -> GraphSnapshot | None:
+    with sessions() as session:
+        return SqlAlchemyGraphStore(session).get_by_analysis_job_id(job_id)
+
+
+def _graph_header(
+    sessions: sessionmaker[Session], job_id: UUID
+) -> CodeGraphModel | None:
+    with sessions() as session:
+        return session.scalars(
+            select(CodeGraphModel).where(CodeGraphModel.analysis_job_id == job_id)
+        ).one_or_none()
+
+
 def _use_case(
     sessions: sessionmaker[Session], git: LocalMirrorGitClient, workspace_root: Path
 ) -> RunAnalysisJob:
@@ -134,6 +169,9 @@ def _use_case(
         git,
         FileDiscovery(),
         ParseFiles(TreeSitterParser()),
+        ExtractSymbols(default_symbol_extractors()),
+        ExtractRelationships(default_reference_extractors()),
+        GraphBuilder(),
     )
 
 
@@ -174,10 +212,14 @@ def test_pipeline_clones_and_persists_success_without_holding_a_connection(
     assert stored_job == result
     assert stored_job is not None
     assert stored_job.status is AnalysisJobStatus.SUCCEEDED
-    assert stored_job.stage is AnalysisStage.PARSING
+    assert stored_job.stage is AnalysisStage.BUILDING_GRAPH
     assert stored_job.commit_sha == _git("rev-parse", "HEAD", cwd=source)
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.READY
+    snapshot = _load_graph(worker_sessions, job.id)
+    assert snapshot is not None
+    assert snapshot.analysis_job_id == job.id
+    assert snapshot.graph.nodes
     assert git.workspace_existed == [True]
     assert git.resolved_paths[0].name == f"job-{job.id}"
     assert _load(worker_sessions, bystander.id, bystander_job.id) == (
@@ -214,6 +256,7 @@ def test_pipeline_records_clone_failure_and_rerun_is_refused(
     assert stored_job.attempt == 1
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.PENDING
+    assert _graph_header(worker_sessions, job.id) is None
     assert list((tmp_path / "workspaces").iterdir()) == []
 
 
@@ -238,8 +281,207 @@ def test_pipeline_cleans_workspace_after_commit_resolution_failure(
     assert stored_job.commit_sha is None
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.PENDING
+    assert _graph_header(worker_sessions, job.id) is None
     assert git.workspace_existed == [True]
     assert list((tmp_path / "workspaces").iterdir()) == []
+
+
+def test_pipeline_persists_an_empty_graph_for_unsupported_repositories(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+) -> None:
+    root = tmp_path / "docs-only"
+    root.mkdir()
+    _git("init", "-b", "main", cwd=root)
+    (root / "README.md").write_text("payments api\n", encoding="utf-8")
+    _git("add", ".", cwd=root)
+    _git("commit", "-m", "init", cwd=root)
+    remote_url = f"https://github.com/example/{uuid4().hex}.git"
+    repository, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: root})
+
+    result = _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    stored_repository, stored_job = _load(worker_sessions, repository.id, job.id)
+    snapshot = _load_graph(worker_sessions, job.id)
+    assert result == stored_job
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.SUCCEEDED
+    assert stored_repository is not None
+    assert stored_repository.status is RepositoryStatus.READY
+    assert snapshot is not None
+    assert snapshot.graph.nodes == ()
+    assert snapshot.graph.edges == ()
+    assert list((tmp_path / "workspaces").iterdir()) == []
+
+
+def test_pipeline_persists_graph_job_success_and_ready_in_one_transaction(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+    source_repository: tuple[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_url, source = source_repository
+    repository, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: source})
+    sessions_seen: dict[str, object] = {}
+    original_graph_save = SqlAlchemyGraphStore.save
+    original_job_save = SqlAlchemyAnalysisJobStore.save
+    original_repository_save = SqlAlchemyRepositoryStore.save
+
+    def tracking_graph_save(
+        self: SqlAlchemyGraphStore,
+        analysis_job_id: UUID,
+        graph: CodeGraph,
+        diagnostics: Sequence[StageDiagnostic],
+    ) -> None:
+        sessions_seen["graph"] = self._session
+        original_graph_save(self, analysis_job_id, graph, diagnostics)
+
+    def tracking_job_save(
+        self: SqlAlchemyAnalysisJobStore, stored: AnalysisJob
+    ) -> None:
+        if stored.status is AnalysisJobStatus.SUCCEEDED:
+            sessions_seen["job"] = self._session
+        original_job_save(self, stored)
+
+    def tracking_repository_save(
+        self: SqlAlchemyRepositoryStore, stored: Repository
+    ) -> None:
+        if stored.status is RepositoryStatus.READY:
+            sessions_seen["repository"] = self._session
+        original_repository_save(self, stored)
+
+    monkeypatch.setattr(SqlAlchemyGraphStore, "save", tracking_graph_save)
+    monkeypatch.setattr(SqlAlchemyAnalysisJobStore, "save", tracking_job_save)
+    monkeypatch.setattr(SqlAlchemyRepositoryStore, "save", tracking_repository_save)
+
+    _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    assert sessions_seen["graph"] is sessions_seen["job"]
+    assert sessions_seen["graph"] is sessions_seen["repository"]
+    stored_repository, stored_job = _load(worker_sessions, repository.id, job.id)
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.SUCCEEDED
+    assert stored_repository is not None
+    assert stored_repository.status is RepositoryStatus.READY
+    assert _load_graph(worker_sessions, job.id) is not None
+
+
+def test_pipeline_rolls_back_success_when_graph_persistence_fails(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+    source_repository: tuple[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_url, source = source_repository
+    repository, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: source})
+
+    def failing_save(
+        self: SqlAlchemyGraphStore,
+        analysis_job_id: UUID,
+        graph: CodeGraph,
+        diagnostics: Sequence[StageDiagnostic],
+    ) -> None:
+        raise RuntimeError("graph persistence failed")
+
+    monkeypatch.setattr(SqlAlchemyGraphStore, "save", failing_save)
+
+    result = _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    stored_repository, stored_job = _load(worker_sessions, repository.id, job.id)
+    assert result == stored_job
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.FAILED
+    assert stored_job.error_code == "internal_error"
+    assert stored_job.commit_sha is None
+    assert stored_repository is not None
+    assert stored_repository.status is RepositoryStatus.PENDING
+    assert _graph_header(worker_sessions, job.id) is None
+    assert list((tmp_path / "workspaces").iterdir()) == []
+
+
+def test_pipeline_rolls_back_graph_when_repository_update_fails(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+    source_repository: tuple[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote_url, source = source_repository
+    repository, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: source})
+    original_save = SqlAlchemyRepositoryStore.save
+
+    def failing_ready_save(self: SqlAlchemyRepositoryStore, stored: Repository) -> None:
+        if stored.status is RepositoryStatus.READY:
+            raise RuntimeError("repository update failed")
+        original_save(self, stored)
+
+    monkeypatch.setattr(SqlAlchemyRepositoryStore, "save", failing_ready_save)
+
+    result = _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    stored_repository, stored_job = _load(worker_sessions, repository.id, job.id)
+    assert result == stored_job
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.FAILED
+    assert stored_job.commit_sha is None
+    assert stored_repository is not None
+    assert stored_repository.status is RepositoryStatus.PENDING
+    assert _graph_header(worker_sessions, job.id) is None
+    assert list((tmp_path / "workspaces").iterdir()) == []
+
+
+def test_pipeline_fails_when_a_graph_snapshot_already_exists(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+    source_repository: tuple[str, Path],
+) -> None:
+    remote_url, source = source_repository
+    repository, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: source})
+    with session_scope(worker_sessions) as session:
+        SqlAlchemyGraphStore(session).save(job.id, CodeGraph(), ())
+
+    result = _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    stored_repository, stored_job = _load(worker_sessions, repository.id, job.id)
+    snapshot = _load_graph(worker_sessions, job.id)
+    assert result == stored_job
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.FAILED
+    assert stored_job.error_code == "internal_error"
+    assert stored_repository is not None
+    assert stored_repository.status is RepositoryStatus.PENDING
+    assert snapshot is not None
+    assert snapshot.graph.nodes == ()
+    assert list((tmp_path / "workspaces").iterdir()) == []
+
+
+def test_pipeline_collects_diagnostics_without_failing_the_job(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+    source_repository: tuple[str, Path],
+) -> None:
+    remote_url, source = source_repository
+    _, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: source})
+
+    _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    snapshot = _load_graph(worker_sessions, job.id)
+    stored_job = _load(worker_sessions, job.repository_id, job.id)[1]
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.SUCCEEDED
+    assert snapshot is not None
+    assert isinstance(snapshot.diagnostics, tuple)
 
 
 def test_session_scope_rolls_back_on_error(
