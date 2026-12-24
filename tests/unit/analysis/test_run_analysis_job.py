@@ -1,4 +1,5 @@
 import copy
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -16,11 +17,21 @@ from bugle.modules.analysis.domain import (
     AnalysisStage,
 )
 from bugle.modules.analysis.infrastructure import build_run_analysis_job
+from bugle.modules.code_intelligence.application import (
+    FileDiscovery,
+    FileDiscoveryError,
+    ParseFiles,
+    ParseResult,
+)
+from bugle.modules.code_intelligence.application.parsing import ParsedFile
+from bugle.modules.code_intelligence.domain import DiscoveredFile, DiscoveryResult
+from bugle.modules.code_intelligence.infrastructure import TreeSitterParser
 from bugle.modules.repository.application import (
     CloneRepository,
     RemoteRepositoryNotFoundError,
     RepositoryCloneError,
     RepositoryCloneTimeoutError,
+    RepositoryWorkspace,
 )
 from bugle.modules.repository.domain import Repository, RepositoryStatus
 from bugle.modules.repository.infrastructure import (
@@ -118,6 +129,9 @@ class FakeGitClient:
         self.calls.append((remote_url, destination))
         self.on_clone()
         (destination / "README.md").write_text("payments api\n", encoding="utf-8")
+        (destination / "app.py").write_text(
+            "def run():\n    return 1\n", encoding="utf-8"
+        )
         if self.error is not None:
             raise self.error
 
@@ -135,6 +149,52 @@ class FakeCommitResolver:
         if self.error is not None:
             raise self.error
         return COMMIT_SHA
+
+
+class RecordingDiscovery:
+    def __init__(self, inner: FileDiscovery | None = None) -> None:
+        self.inner = inner or FileDiscovery()
+        self.workspaces: list[RepositoryWorkspace] = []
+        self.result: DiscoveryResult | None = None
+        self.error: Exception | None = None
+        self.on_discover: Callable[[RepositoryWorkspace], None] = lambda _workspace: (
+            None
+        )
+
+    def discover(self, workspace: RepositoryWorkspace) -> DiscoveryResult:
+        self.workspaces.append(workspace)
+        self.on_discover(workspace)
+        if self.error is not None:
+            raise self.error
+        self.result = self.inner.discover(workspace)
+        return self.result
+
+
+class RecordingParseFiles:
+    def __init__(self, inner: ParseFiles | None = None) -> None:
+        self.inner = inner or ParseFiles(TreeSitterParser())
+        self.calls: list[tuple[RepositoryWorkspace, DiscoveryResult]] = []
+        self.result: ParseResult | None = None
+        self.error: Exception | None = None
+        self.on_parse: Callable[[RepositoryWorkspace], None] = lambda _workspace: None
+
+    def parse(
+        self, workspace: RepositoryWorkspace, discovery: DiscoveryResult
+    ) -> ParseResult:
+        self.calls.append((workspace, discovery))
+        self.on_parse(workspace)
+        if self.error is not None:
+            raise self.error
+        self.result = self.inner.parse(workspace, discovery)
+        return self.result
+
+
+class BuggyParser:
+    def supports(self, file: DiscoveredFile) -> bool:
+        return True
+
+    def parse(self, file: DiscoveredFile, source: bytes) -> ParsedFile:
+        raise RuntimeError("parser bug")
 
 
 class RecordingWorkspaceFactory(TemporaryWorkspaceFactory):
@@ -157,6 +217,8 @@ class Harness:
     workspaces: RecordingWorkspaceFactory
     git: FakeGitClient
     commits: FakeCommitResolver
+    discovery: RecordingDiscovery
+    parse_files: RecordingParseFiles
     repository: Repository
     other_repository: Repository
     job: AnalysisJob
@@ -169,6 +231,8 @@ class Harness:
             self.workspaces,
             CloneRepository(self.git, max_bytes=self.max_bytes),
             self.commits,
+            self.discovery,
+            self.parse_files,
             clock=lambda: self.now,
         )
 
@@ -204,6 +268,8 @@ def harness(tmp_path: Path) -> Harness:
         workspaces=RecordingWorkspaceFactory(tmp_path / "workspaces"),
         git=FakeGitClient(),
         commits=FakeCommitResolver(),
+        discovery=RecordingDiscovery(),
+        parse_files=RecordingParseFiles(),
         repository=repository,
         other_repository=other,
         job=job,
@@ -230,7 +296,7 @@ class TestSuccessfulRun:
         job = harness.stored_job()
         assert result == job
         assert job.status is AnalysisJobStatus.SUCCEEDED
-        assert job.stage is AnalysisStage.CLONING
+        assert job.stage is AnalysisStage.PARSING
         assert job.attempt == 1
         assert job.commit_sha == COMMIT_SHA
         assert job.started_at == harness.now
@@ -283,6 +349,8 @@ class TestSuccessfulRun:
         assert observed["workspace_during_clone"] is True
         assert harness.commits.paths == [destination]
         assert harness.commits.workspace_existed == [True]
+        assert harness.discovery.workspaces[0].path == destination
+        assert harness.parse_files.calls[0][0].path == destination
         assert not destination.exists()
 
     def test_persists_running_state_before_cloning_without_open_transaction(
@@ -305,7 +373,7 @@ class TestSuccessfulRun:
         assert running.stage is AnalysisStage.CLONING
         assert running.attempt == 1
         assert running.heartbeat_at == harness.now
-        assert harness.transactions.commits == 2
+        assert harness.transactions.commits == 4
 
     def test_finish_time_never_precedes_start_from_another_clock(
         self, harness: Harness
@@ -408,6 +476,8 @@ class TestFailures:
         assert_failed_safely(harness, code, message)
         assert harness.stored_job().stage is AnalysisStage.CLONING
         assert harness.stored_job().commit_sha is None
+        assert harness.discovery.workspaces == []
+        assert harness.parse_files.calls == []
 
     @pytest.mark.parametrize(
         "remote_url",
@@ -511,6 +581,126 @@ class TestFailures:
 
         assert harness.stored_job().status is AnalysisJobStatus.RUNNING
         assert harness.workspaces.entries() == []
+
+
+class TestDiscoveryAndParsing:
+    def test_discovers_and_parses_in_the_job_workspace_before_cleanup(
+        self, harness: Harness
+    ) -> None:
+        observed: dict[str, object] = {}
+
+        def inspect_discovery(workspace: RepositoryWorkspace) -> None:
+            observed["discovery_stage"] = harness.stored_job().stage
+            observed["discovery_open_transactions"] = harness.transactions.open_count
+            observed["discovery_workspace"] = workspace.path
+            observed["discovery_workspace_alive"] = workspace.path.is_dir()
+            observed["app_during_discovery"] = (workspace.path / "app.py").is_file()
+
+        def inspect_parse(workspace: RepositoryWorkspace) -> None:
+            observed["parse_stage"] = harness.stored_job().stage
+            observed["parse_open_transactions"] = harness.transactions.open_count
+            observed["parse_workspace"] = workspace.path
+            observed["parse_workspace_alive"] = workspace.path.is_dir()
+
+        harness.discovery.on_discover = inspect_discovery
+        harness.parse_files.on_parse = inspect_parse
+
+        harness.run()
+
+        destination = harness.git.calls[0][1]
+        assert observed["discovery_stage"] is AnalysisStage.DISCOVERING_FILES
+        assert observed["parse_stage"] is AnalysisStage.PARSING
+        assert observed["discovery_open_transactions"] == 0
+        assert observed["parse_open_transactions"] == 0
+        assert observed["discovery_workspace"] == destination
+        assert observed["parse_workspace"] == destination
+        assert observed["discovery_workspace_alive"] is True
+        assert observed["parse_workspace_alive"] is True
+        assert observed["app_during_discovery"] is True
+        assert harness.discovery.result is not None
+        assert harness.parse_files.result is not None
+        assert harness.parse_files.calls[0][1] is harness.discovery.result
+        assert [file.path for file in harness.discovery.result.files] == [
+            "README.md",
+            "app.py",
+        ]
+        assert [parsed.path for parsed in harness.parse_files.result.parsed] == [
+            "app.py"
+        ]
+        assert [failure.path for failure in harness.parse_files.result.failures] == [
+            "README.md"
+        ]
+        assert harness.stored_job().stage is AnalysisStage.PARSING
+        assert not destination.exists()
+
+    def test_repository_without_supported_source_files_still_succeeds(
+        self, harness: Harness
+    ) -> None:
+        def clone_docs(remote_url: str, destination: Path) -> None:
+            harness.git.calls.append((remote_url, destination))
+            (destination / "README.md").write_text("payments api\n", encoding="utf-8")
+
+        harness.git.clone = clone_docs  # type: ignore[method-assign]
+
+        harness.run()
+
+        job = harness.stored_job()
+        assert job.status is AnalysisJobStatus.SUCCEEDED
+        assert harness.discovery.result is not None
+        assert [file.path for file in harness.discovery.result.files] == ["README.md"]
+        assert harness.parse_files.result is not None
+        assert harness.parse_files.result.parsed == ()
+        assert [failure.path for failure in harness.parse_files.result.failures] == [
+            "README.md"
+        ]
+
+    def test_discovery_failure_fails_the_job_and_cleans_the_workspace(
+        self, harness: Harness, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        harness.discovery.error = FileDiscoveryError()
+
+        with caplog.at_level(logging.WARNING):
+            harness.run()
+
+        job = harness.stored_job()
+        assert job.status is AnalysisJobStatus.FAILED
+        assert job.stage is AnalysisStage.DISCOVERING_FILES
+        assert job.error_code == "discovery_failed"
+        assert job.error_message == "The repository files could not be discovered."
+        assert harness.parse_files.calls == []
+        assert harness.workspaces.entries() == []
+        assert any(
+            record.exc_info is not None
+            and isinstance(record.exc_info[1], FileDiscoveryError)
+            for record in caplog.records
+        )
+
+    def test_per_file_parse_failures_do_not_fail_the_job(
+        self, harness: Harness
+    ) -> None:
+        harness.run()
+
+        job = harness.stored_job()
+        assert job.status is AnalysisJobStatus.SUCCEEDED
+        assert harness.parse_files.result is not None
+        assert harness.parse_files.result.failures
+        assert harness.parse_files.result.parsed
+
+    def test_unexpected_parsing_error_fails_the_job_and_cleans_the_workspace(
+        self, harness: Harness
+    ) -> None:
+        harness.parse_files.inner = ParseFiles(BuggyParser())
+
+        harness.run()
+
+        assert_failed_safely(
+            harness,
+            "internal_error",
+            "An internal error occurred while analysing the repository.",
+        )
+        assert harness.stored_job().stage is AnalysisStage.PARSING
+        assert harness.discovery.result is not None
+        assert harness.parse_files.result is None
 
 
 def test_production_wiring_builds_without_touching_the_database(

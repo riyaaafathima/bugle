@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -10,7 +10,15 @@ from bugle.modules.analysis.application.failures import (
     classify_failure,
 )
 from bugle.modules.analysis.application.unit_of_work import AnalysisUnitOfWorkFactory
-from bugle.modules.analysis.domain import AnalysisJob, AnalysisJobStatus
+from bugle.modules.analysis.domain import (
+    AnalysisJob,
+    AnalysisJobStatus,
+    AnalysisStage,
+)
+from bugle.modules.code_intelligence.application.file_discovery import FileDiscovery
+from bugle.modules.code_intelligence.application.parse_files import ParseFiles
+from bugle.modules.code_intelligence.application.parsing import ParseResult
+from bugle.modules.code_intelligence.domain import DiscoveryResult
 from bugle.modules.repository.application import (
     CloneRepository,
     CommitResolver,
@@ -26,13 +34,22 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+@dataclass(frozen=True, slots=True)
+class AnalysisExecution:
+    """In-memory outcome of clone, discovery and parsing for later stages."""
+
+    commit_sha: str
+    discovery: DiscoveryResult
+    parse_result: ParseResult
+
+
 class RunAnalysisJob:
-    """Execute one queued analysis job. Currently the pipeline only clones.
+    """Execute one queued analysis job through cloning, discovery and parsing.
 
     Every database step is its own short transaction; none is open while the
-    repository is cloned. The runner owns the workspace for the whole analysis
-    execution scope and removes it when that scope ends, whether it succeeds
-    or fails.
+    repository is cloned, discovered or parsed. The runner owns the workspace
+    for the whole analysis execution scope and removes it when that scope ends,
+    whether it succeeds or fails.
     """
 
     def __init__(
@@ -41,6 +58,8 @@ class RunAnalysisJob:
         workspaces: WorkspaceFactory,
         clone_repository: CloneRepository,
         commits: CommitResolver,
+        discovery: FileDiscovery,
+        parse_files: ParseFiles,
         *,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
@@ -48,6 +67,8 @@ class RunAnalysisJob:
         self._workspaces = workspaces
         self._clone_repository = clone_repository
         self._commits = commits
+        self._discovery = discovery
+        self._parse_files = parse_files
         self._clock = clock
 
     def run(self, job_id: UUID) -> AnalysisJob | None:
@@ -61,8 +82,8 @@ class RunAnalysisJob:
         try:
             if repository is None:
                 raise RepositoryNotFoundError(job.repository_id)
-            commit_sha = self._execute(job, repository)
-            return self._succeed(job, commit_sha)
+            execution = self._execute(job, repository)
+            return self._succeed(job, execution.commit_sha)
         except Exception as exc:
             failure = classify_failure(exc)
             if failure is INTERNAL_ERROR:
@@ -82,12 +103,26 @@ class RunAnalysisJob:
                 return None
             return job, uow.repositories.get_by_id(job.repository_id)
 
-    def _execute(self, job: AnalysisJob, repository: Repository) -> str:
+    def _execute(self, job: AnalysisJob, repository: Repository) -> AnalysisExecution:
         with self._workspaces.create(job.id) as workspace:
             cloned = self._clone_repository.clone(repository.remote_url, workspace)
             commit_sha = self._commits.resolve_head(cloned.workspace_path)
-            # Future analysis stages will use this workspace before it is released.
-            return commit_sha
+            self._enter_stage(job, AnalysisStage.DISCOVERING_FILES)
+            discovery = self._discovery.discover(workspace)
+            self._enter_stage(job, AnalysisStage.PARSING)
+            parse_result = self._parse_files.parse(workspace, discovery)
+            return AnalysisExecution(
+                commit_sha=commit_sha,
+                discovery=discovery,
+                parse_result=parse_result,
+            )
+
+    def _enter_stage(self, job: AnalysisJob, stage: AnalysisStage) -> None:
+        with self._transactions() as uow:
+            current = uow.jobs.get_by_id(job.id)
+            if current is None or current.status is not AnalysisJobStatus.RUNNING:
+                raise RuntimeError(f"Analysis job {job.id} is no longer running.")
+            uow.jobs.save(current.enter_stage(stage, now=self._clock()))
 
     def _succeed(self, job: AnalysisJob, commit_sha: str) -> AnalysisJob | None:
         with self._transactions() as uow:

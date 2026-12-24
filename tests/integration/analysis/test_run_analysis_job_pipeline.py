@@ -10,11 +10,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from bugle.infrastructure.database import session_scope
 from bugle.modules.analysis.application import RunAnalysisJob
-from bugle.modules.analysis.domain import AnalysisJob, AnalysisJobStatus
+from bugle.modules.analysis.domain import AnalysisJob, AnalysisJobStatus, AnalysisStage
 from bugle.modules.analysis.infrastructure import (
     SqlAlchemyAnalysisJobStore,
     SqlAlchemyAnalysisUnitOfWorkFactory,
 )
+from bugle.modules.code_intelligence.application import FileDiscovery, ParseFiles
+from bugle.modules.code_intelligence.infrastructure import TreeSitterParser
 from bugle.modules.repository.application import CloneRepository
 from bugle.modules.repository.domain import Repository, RepositoryStatus
 from bugle.modules.repository.infrastructure import (
@@ -94,6 +96,7 @@ def source_repository(tmp_path: Path) -> tuple[str, Path]:
     root.mkdir()
     _git("init", "-b", "main", cwd=root)
     (root / "README.md").write_text("payments api\n", encoding="utf-8")
+    (root / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
     _git("add", ".", cwd=root)
     _git("commit", "-m", "init", cwd=root)
     return f"https://github.com/example/{uuid4().hex}.git", root
@@ -129,6 +132,8 @@ def _use_case(
         TemporaryWorkspaceFactory(root=workspace_root),
         CloneRepository(git, max_bytes=10 * 1024 * 1024),
         git,
+        FileDiscovery(),
+        ParseFiles(TreeSitterParser()),
     )
 
 
@@ -169,6 +174,7 @@ def test_pipeline_clones_and_persists_success_without_holding_a_connection(
     assert stored_job == result
     assert stored_job is not None
     assert stored_job.status is AnalysisJobStatus.SUCCEEDED
+    assert stored_job.stage is AnalysisStage.PARSING
     assert stored_job.commit_sha == _git("rev-parse", "HEAD", cwd=source)
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.READY

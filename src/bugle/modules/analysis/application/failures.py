@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from bugle.modules.code_intelligence.application.exceptions import FileDiscoveryError
 from bugle.modules.repository.application import (
     InvalidRepositoryUrlError,
     RemoteRepositoryNotFoundError,
@@ -38,6 +39,9 @@ REPOSITORY_NOT_FOUND = JobFailure(
 WORKSPACE_UNAVAILABLE = JobFailure(
     "workspace_unavailable", "A workspace for this analysis is already in use."
 )
+DISCOVERY_FAILED = JobFailure(
+    "discovery_failed", "The repository files could not be discovered."
+)
 INTERNAL_ERROR = JobFailure(
     "internal_error", "An internal error occurred while analysing the repository."
 )
@@ -56,6 +60,7 @@ _FAILURES: tuple[
     (RepositoryCloneError, CLONE_FAILED),
     (RepositoryNotFoundError, REPOSITORY_NOT_FOUND),
     (WorkspaceUnavailableError, WORKSPACE_UNAVAILABLE),
+    (FileDiscoveryError, DISCOVERY_FAILED),
 )
 
 
