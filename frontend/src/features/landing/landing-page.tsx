@@ -1,3 +1,4 @@
+import { AnimatedBackground } from '@/components/layout/animated-background'
 import { Footer } from '@/features/landing/components/footer'
 import { Navbar } from '@/features/landing/components/navbar'
 import { CtaSection } from '@/features/landing/sections/cta-section'
@@ -9,6 +10,7 @@ import { WorkflowSection } from '@/features/landing/sections/workflow-section'
 export function LandingPage() {
   return (
     <>
+      <AnimatedBackground />
       <Navbar />
       <main>
         <HeroSection />

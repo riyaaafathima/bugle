@@ -8,6 +8,9 @@ import {
   DEMO_REPOSITORY,
   type DemoFindingSeverity,
 } from '@/features/landing/data/demo-analysis-preview'
+import { useRepositoryRegistration } from '@/features/repositories/context/repository-registration-context'
+import { formatRepositoryLabel } from '@/features/repositories/lib/format-repository-label'
+import type { RepositoryStatus } from '@/features/repositories/types/repository'
 import { cn } from '@/lib/utils'
 
 const severityVariant: Record<
@@ -29,8 +32,25 @@ function nodeById(id: string) {
   return DEMO_GRAPH_NODES.find((n) => n.id === id)!
 }
 
+const STATUS_LABELS: Record<RepositoryStatus, string> = {
+  pending: 'Pending',
+  cloning: 'Cloning',
+  ready: 'Ready',
+  failed: 'Failed',
+}
+
 export function AnalysisPreview({ className }: { className?: string }) {
-  const repo = DEMO_REPOSITORY
+  const { activeRepository } = useRepositoryRegistration()
+  const isLiveRepository = activeRepository !== null
+  const headerLabel = isLiveRepository
+    ? formatRepositoryLabel(activeRepository.remote_url, activeRepository.name)
+    : { owner: DEMO_REPOSITORY.owner, repo: DEMO_REPOSITORY.name }
+  const branchLabel = isLiveRepository
+    ? activeRepository.default_branch ?? 'default branch not set'
+    : DEMO_REPOSITORY.branch
+  const statusLabel = isLiveRepository
+    ? STATUS_LABELS[activeRepository.status]
+    : DEMO_REPOSITORY.progressLabel
 
   return (
     <div
@@ -38,8 +58,12 @@ export function AnalysisPreview({ className }: { className?: string }) {
         'relative isolate overflow-hidden rounded-2xl border border-white/10 bg-card/45 p-4 shadow-[0_24px_80px_-24px_oklch(0_0_0_/0.85)] backdrop-blur-xl sm:p-5',
         className,
       )}
-      aria-label="Product preview (demonstration data)"
-      data-demo="true"
+      aria-label={
+        isLiveRepository
+          ? `Registered repository ${headerLabel.owner}/${headerLabel.repo}`
+          : 'Product preview (demonstration data)'
+      }
+      data-demo={isLiveRepository ? 'false' : 'true'}
     >
       <div
         aria-hidden
@@ -56,16 +80,28 @@ export function AnalysisPreview({ className }: { className?: string }) {
             Repository analysis
           </p>
           <p className="truncate font-mono text-sm text-foreground">
-            {repo.owner}/{repo.name}
+            {headerLabel.owner}/{headerLabel.repo}
           </p>
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <GitBranch className="size-3.5" aria-hidden />
-            {repo.branch}
+            {branchLabel}
           </p>
+          {isLiveRepository ? (
+            <p className="truncate font-mono text-[0.7rem] text-muted-foreground/90">
+              {activeRepository.remote_url}
+            </p>
+          ) : null}
         </div>
-        <Badge variant="info" className="gap-1.5 pr-2.5">
-          <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
-          {repo.progressLabel}
+        <Badge
+          variant={isLiveRepository && activeRepository.status === 'failed' ? 'destructive' : 'info'}
+          className="gap-1.5 pr-2.5"
+        >
+          {!isLiveRepository ||
+          activeRepository.status === 'pending' ||
+          activeRepository.status === 'cloning' ? (
+            <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+          ) : null}
+          {statusLabel}
         </Badge>
       </header>
 
@@ -164,7 +200,9 @@ export function AnalysisPreview({ className }: { className?: string }) {
       <footer className="relative mt-4 flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
         <AlertTriangle className="size-3.5 text-warning" aria-hidden />
         <p className="text-xs text-muted-foreground">
-          Preview uses static demonstration data. Connect a repository to run a live analysis.
+          {isLiveRepository
+            ? `Repository registered (${activeRepository.id}). Dependency graph and findings below remain demonstration data until analysis is implemented.`
+            : 'Preview uses static demonstration data. Connect a repository to run a live analysis.'}
         </p>
       </footer>
     </div>

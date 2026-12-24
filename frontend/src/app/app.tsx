@@ -1,12 +1,17 @@
+import { BrowserRouter } from 'react-router'
+
 import { AppProvider } from '@/app/provider'
-import { AnimatedBackground } from '@/components/layout/animated-background'
-import { LandingPage } from '@/features/landing/landing-page'
+import { AppRoutes } from '@/app/routes'
+import { RepositoryRegistrationProvider } from '@/features/repositories/context/repository-registration-context'
 
 export function App() {
   return (
     <AppProvider>
-      <AnimatedBackground />
-      <LandingPage />
+      <BrowserRouter>
+        <RepositoryRegistrationProvider>
+          <AppRoutes />
+        </RepositoryRegistrationProvider>
+      </BrowserRouter>
     </AppProvider>
   )
 }

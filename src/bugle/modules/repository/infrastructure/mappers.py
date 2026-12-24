@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from bugle.modules.repository.domain import Repository
 from bugle.modules.repository.infrastructure.models import RepositoryModel
 
@@ -20,5 +22,6 @@ def to_entity(model: RepositoryModel) -> Repository:
         remote_url=model.remote_url,
         default_branch=model.default_branch,
         status=model.status,
-        created_at=model.created_at,
+        # PostgreSQL returns timestamptz in the session time zone; the domain uses UTC.
+        created_at=model.created_at.astimezone(UTC),
     )

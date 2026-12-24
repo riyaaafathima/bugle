@@ -1,5 +1,13 @@
 import { env } from '@/config/env'
 
+type FastApiValidationError = {
+  msg?: string
+}
+
+type FastApiErrorBody = {
+  detail?: string | FastApiValidationError[]
+}
+
 export class ApiError extends Error {
   readonly status: number | undefined
 
@@ -8,6 +16,25 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.status = status
   }
+}
+
+export async function readApiErrorMessage(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as FastApiErrorBody
+    if (typeof body.detail === 'string' && body.detail.trim()) {
+      return body.detail
+    }
+    if (Array.isArray(body.detail) && body.detail.length > 0) {
+      return body.detail
+        .map((entry) => entry.msg)
+        .filter((message): message is string => Boolean(message))
+        .join(' ')
+    }
+  } catch {
+    // Ignore JSON parse errors and fall back to the status line.
+  }
+
+  return `Request failed with status ${response.status}`
 }
 
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -26,7 +53,8 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   }
 
   if (!response.ok) {
-    throw new ApiError(`Request failed with status ${response.status}`, response.status)
+    const message = await readApiErrorMessage(response)
+    throw new ApiError(message, response.status)
   }
 
   return response.json() as Promise<T>

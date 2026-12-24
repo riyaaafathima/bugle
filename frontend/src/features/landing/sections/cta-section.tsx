@@ -1,7 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { RepositoryUrlForm } from '@/features/repositories/components/repository-url-form'
 
 export function CtaSection() {
   return (
@@ -28,7 +27,14 @@ export function CtaSection() {
                 </a>
               </Button>
             </div>
-            <RepositoryUrlForm />
+            <div className="flex justify-start lg:justify-end">
+              <Button asChild className="h-11 px-5">
+                <a href="#analyze">
+                  Analyze a repository
+                  <ArrowRight className="size-4" aria-hidden />
+                </a>
+              </Button>
+            </div>
           </div>
         </div>
       </div>

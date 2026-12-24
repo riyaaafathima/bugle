@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -17,7 +18,10 @@ class Settings(BaseSettings):
     debug: bool = False
     database_url: str = "postgresql+psycopg://bugle:bugle@localhost:5432/bugle"
     frontend_origin: str = "http://127.0.0.1:5173"
-    
+    clone_timeout_seconds: int = 120
+    clone_max_bytes: int = 524_288_000
+    clone_workspace_root: Path | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:

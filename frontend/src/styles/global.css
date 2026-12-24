@@ -114,9 +114,12 @@
   }
   html {
     @apply font-sans antialiased scroll-smooth;
+    /* clip, not hidden: hidden makes these scroll containers and breaks the sticky hero stage. */
+    overflow-x: clip;
   }
   body {
     @apply min-h-dvh bg-background text-foreground;
+    overflow-x: clip;
   }
 }
 
@@ -177,6 +180,101 @@
   animation: bugle-star-twinkle 10s ease-in-out infinite;
 }
 
+.bugle-particle-stage {
+  --particle-reveal: 0;
+  --particle-morph: 0;
+  --particle-scan: 0;
+}
+
+.bugle-hero-copy {
+  opacity: calc((1 - var(--particle-morph)) * var(--particle-reveal));
+  transform: translate3d(0, calc(var(--particle-morph) * -18px), 0);
+  transition: opacity 180ms linear;
+}
+
+/* Copy sits above the stacked sphere until the side layout kicks in; keep the
+   breakpoint in sync with heroSphereLayout(). */
+.bugle-hero-editorial {
+  justify-content: flex-start;
+  padding-top: calc(4rem + clamp(1.75rem, 7vh, 4.5rem));
+}
+
+.bugle-hero-column {
+  max-width: 34rem;
+}
+
+.bugle-hero-headline {
+  /* ~7.1em per line, so 11vw keeps "Trace every bug" on one line down to 320px. */
+  font-size: clamp(2.2rem, 11vw, 4rem);
+  line-height: 0.98;
+  letter-spacing: -0.035em;
+}
+
+.bugle-hero-headline em {
+  font-size: 1.1em;
+  letter-spacing: -0.01em;
+  line-height: 0.9;
+}
+
+@media (min-width: 1024px) and (min-aspect-ratio: 23 / 20) {
+  .bugle-hero-editorial {
+    justify-content: center;
+    padding-top: 4rem;
+  }
+
+  .bugle-hero-column {
+    max-width: min(34rem, 44vw);
+  }
+
+  .bugle-hero-headline {
+    font-size: clamp(3.4rem, 4.4vw + 0.6rem, 5.25rem);
+  }
+}
+
+.bugle-hero-form {
+  opacity: calc(
+    clamp(0, (var(--particle-morph) - 0.28) / 0.42, 1) * (1 - var(--particle-scan))
+  );
+  transform: translate3d(0, calc((1 - var(--particle-morph)) * 16px), 0);
+}
+
+.bugle-hero-scan {
+  pointer-events: none;
+}
+
+.bugle-particle-stage:not([data-vortex='true']) .bugle-hero-form {
+  pointer-events: none;
+}
+
+.bugle-particle-stage[data-vortex='true'] .bugle-hero-copy {
+  pointer-events: none;
+}
+
+.bugle-particle-stage[data-scan='true'] .bugle-hero-form,
+.bugle-particle-stage[data-scan='true'] .bugle-hero-copy {
+  pointer-events: none;
+}
+
+.bugle-particle-stage[data-scan='true'] .bugle-hero-scan {
+  pointer-events: auto;
+}
+
+@keyframes bugle-scan-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+.bugle-scan-pulse {
+  animation: bugle-scan-pulse 1.6s ease-in-out infinite;
+}
+
 .font-display {
   font-family: var(--font-display);
 }
@@ -186,6 +284,21 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .bugle-hero-copy,
+  .bugle-hero-form {
+    transition: none;
+    transform: none;
+  }
+
+  .bugle-scan-pulse,
+  .bugle-hero-scan .animate-spin {
+    animation: none !important;
+  }
+
   .bugle-ribbon-glow,
   .bugle-ribbon-strands,
   .bugle-ribbon-core,

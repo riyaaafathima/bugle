@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from uuid import uuid4
 
 from bugle.modules.repository.domain import Repository, RepositoryStatus
@@ -43,6 +43,18 @@ def test_to_entity_copies_every_field() -> None:
     assert repository.default_branch == model.default_branch
     assert repository.status is model.status
     assert repository.created_at == model.created_at
+
+
+def test_to_entity_normalizes_created_at_to_utc() -> None:
+    model = to_model(make_repository())
+    model.created_at = datetime(
+        2026, 1, 15, 16, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
+
+    repository = to_entity(model)
+
+    assert repository.created_at == datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
+    assert repository.created_at.tzinfo is UTC
 
 
 def test_round_trip_preserves_entity() -> None:
