@@ -126,9 +126,11 @@ class FakeCommitResolver:
     def __init__(self, *, error: Exception | None = None) -> None:
         self.error = error
         self.paths: list[Path] = []
+        self.workspace_existed: list[bool] = []
 
     def resolve_head(self, repository_path: Path) -> str:
         self.paths.append(repository_path)
+        self.workspace_existed.append(repository_path.is_dir())
         assert (repository_path / "README.md").is_file()
         if self.error is not None:
             raise self.error
@@ -261,6 +263,27 @@ class TestSuccessfulRun:
         assert harness.commits.paths == [destination]
         assert not destination.exists()
         assert harness.workspaces.entries() == []
+
+    def test_workspace_remains_available_until_commit_resolution(
+        self, harness: Harness
+    ) -> None:
+        observed: dict[str, object] = {}
+
+        def inspect_workspace() -> None:
+            _, destination = harness.git.calls[0]
+            observed["clone_destination"] = destination
+            observed["workspace_during_clone"] = destination.is_dir()
+
+        harness.git.on_clone = inspect_workspace
+
+        harness.run()
+
+        destination = observed["clone_destination"]
+        assert isinstance(destination, Path)
+        assert observed["workspace_during_clone"] is True
+        assert harness.commits.paths == [destination]
+        assert harness.commits.workspace_existed == [True]
+        assert not destination.exists()
 
     def test_persists_running_state_before_cloning_without_open_transaction(
         self, harness: Harness
@@ -439,6 +462,25 @@ class TestFailures:
             "An internal error occurred while analysing the repository.",
         )
         assert len(harness.git.calls) == 1
+        assert harness.commits.workspace_existed == [True]
+
+    def test_cleanup_failure_does_not_mask_clone_failure(
+        self, harness: Harness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness.git.error = RepositoryCloneError(SECRET)
+
+        def failing_cleanup(self: TemporaryRepositoryWorkspace) -> None:
+            raise OSError("disk unavailable")
+
+        monkeypatch.setattr(TemporaryRepositoryWorkspace, "cleanup", failing_cleanup)
+
+        harness.run()
+
+        job = harness.stored_job()
+        assert job.status is AnalysisJobStatus.FAILED
+        assert job.error_code == "clone_failed"
+        assert job.error_message == "Failed to clone the repository."
+        assert "disk unavailable" not in (job.error_message or "")
 
     def test_failure_while_saving_success_is_rolled_back_and_recorded(
         self, harness: Harness

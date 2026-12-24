@@ -47,6 +47,9 @@ class LocalMirrorGitClient:
         self._mirrors = mirrors
         self._git = SubprocessGitClient(timeout_seconds=30, allow_local=True)
         self.before_clone: Callable[[], None] = lambda: None
+        self.resolved_paths: list[Path] = []
+        self.workspace_existed: list[bool] = []
+        self.resolve_error: Exception | None = None
 
     def clone(self, remote_url: str, destination: Path) -> None:
         self.before_clone()
@@ -54,6 +57,12 @@ class LocalMirrorGitClient:
         self._git.clone(str(source), destination)
 
     def resolve_head(self, repository_path: Path) -> str:
+        self.resolved_paths.append(repository_path)
+        self.workspace_existed.append(
+            repository_path.is_dir() and (repository_path / "README.md").is_file()
+        )
+        if self.resolve_error is not None:
+            raise self.resolve_error
         return self._git.resolve_head(repository_path)
 
 
@@ -163,6 +172,8 @@ def test_pipeline_clones_and_persists_success_without_holding_a_connection(
     assert stored_job.commit_sha == _git("rev-parse", "HEAD", cwd=source)
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.READY
+    assert git.workspace_existed == [True]
+    assert git.resolved_paths[0].name == f"job-{job.id}"
     assert _load(worker_sessions, bystander.id, bystander_job.id) == (
         bystander,
         bystander_job,
@@ -197,6 +208,31 @@ def test_pipeline_records_clone_failure_and_rerun_is_refused(
     assert stored_job.attempt == 1
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.PENDING
+    assert list((tmp_path / "workspaces").iterdir()) == []
+
+
+def test_pipeline_cleans_workspace_after_commit_resolution_failure(
+    tmp_path: Path,
+    worker_sessions: sessionmaker[Session],
+    committed_repositories: list[UUID],
+    source_repository: tuple[str, Path],
+) -> None:
+    remote_url, source = source_repository
+    repository, job = _register(worker_sessions, committed_repositories, remote_url)
+    git = LocalMirrorGitClient({remote_url: source})
+    git.resolve_error = RuntimeError("commit resolution failed")
+
+    result = _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)
+
+    stored_repository, stored_job = _load(worker_sessions, repository.id, job.id)
+    assert result == stored_job
+    assert stored_job is not None
+    assert stored_job.status is AnalysisJobStatus.FAILED
+    assert stored_job.error_code == "internal_error"
+    assert stored_job.commit_sha is None
+    assert stored_repository is not None
+    assert stored_repository.status is RepositoryStatus.PENDING
+    assert git.workspace_existed == [True]
     assert list((tmp_path / "workspaces").iterdir()) == []
 
 

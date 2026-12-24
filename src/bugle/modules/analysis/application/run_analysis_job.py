@@ -30,8 +30,9 @@ class RunAnalysisJob:
     """Execute one queued analysis job. Currently the pipeline only clones.
 
     Every database step is its own short transaction; none is open while the
-    repository is cloned. The workspace is owned by the job and is removed when
-    the run ends, whether it succeeds or fails.
+    repository is cloned. The runner owns the workspace for the whole analysis
+    execution scope and removes it when that scope ends, whether it succeeds
+    or fails.
     """
 
     def __init__(
@@ -60,7 +61,7 @@ class RunAnalysisJob:
         try:
             if repository is None:
                 raise RepositoryNotFoundError(job.repository_id)
-            commit_sha = self._clone(job, repository)
+            commit_sha = self._execute(job, repository)
             return self._succeed(job, commit_sha)
         except Exception as exc:
             failure = classify_failure(exc)
@@ -81,10 +82,12 @@ class RunAnalysisJob:
                 return None
             return job, uow.repositories.get_by_id(job.repository_id)
 
-    def _clone(self, job: AnalysisJob, repository: Repository) -> str:
+    def _execute(self, job: AnalysisJob, repository: Repository) -> str:
         with self._workspaces.create(job.id) as workspace:
             cloned = self._clone_repository.clone(repository.remote_url, workspace)
-            return self._commits.resolve_head(cloned.workspace_path)
+            commit_sha = self._commits.resolve_head(cloned.workspace_path)
+            # Future analysis stages will use this workspace before it is released.
+            return commit_sha
 
     def _succeed(self, job: AnalysisJob, commit_sha: str) -> AnalysisJob | None:
         with self._transactions() as uow:
