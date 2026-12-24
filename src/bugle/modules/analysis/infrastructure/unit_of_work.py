@@ -8,6 +8,9 @@ from bugle.infrastructure.database import session_scope
 from bugle.modules.analysis.infrastructure.analysis_job_store import (
     SqlAlchemyAnalysisJobStore,
 )
+from bugle.modules.code_intelligence.infrastructure.graph_store import (
+    SqlAlchemyGraphStore,
+)
 from bugle.modules.repository.infrastructure import SqlAlchemyRepositoryStore
 
 
@@ -15,6 +18,7 @@ from bugle.modules.repository.infrastructure import SqlAlchemyRepositoryStore
 class SqlAlchemyAnalysisUnitOfWork:
     jobs: SqlAlchemyAnalysisJobStore
     repositories: SqlAlchemyRepositoryStore
+    graphs: SqlAlchemyGraphStore
 
 
 class SqlAlchemyAnalysisUnitOfWorkFactory:
@@ -29,4 +33,5 @@ class SqlAlchemyAnalysisUnitOfWorkFactory:
             yield SqlAlchemyAnalysisUnitOfWork(
                 jobs=SqlAlchemyAnalysisJobStore(session),
                 repositories=SqlAlchemyRepositoryStore(session),
+                graphs=SqlAlchemyGraphStore(session),
             )
