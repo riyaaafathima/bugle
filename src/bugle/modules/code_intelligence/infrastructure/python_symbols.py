@@ -28,7 +28,7 @@ class PythonSymbolRules:
         if node.type == "class_definition":
             return self._record_definition(node, SymbolKind.CLASS, scope, recorder)
         if node.type == "function_definition":
-            kind = SymbolKind.METHOD if _is_class_member(node) else SymbolKind.FUNCTION
+            kind = SymbolKind.METHOD if is_class_member(node) else SymbolKind.FUNCTION
             return self._record_definition(node, kind, scope, recorder)
         if node.type in _IMPORT_STATEMENTS:
             _record_imports(node, scope, recorder)
@@ -37,7 +37,7 @@ class PythonSymbolRules:
     def _record_definition(
         self, node: Node, kind: SymbolKind, scope: Symbol, recorder: SymbolRecorder
     ) -> Symbol | None:
-        definition = _with_decorators(node)
+        definition = with_decorators(node)
         decorators = (
             child for child in definition.children if child.type == "decorator"
         )
@@ -46,15 +46,15 @@ class PythonSymbolRules:
         )
 
 
-def _with_decorators(node: Node) -> Node:
+def with_decorators(node: Node) -> Node:
     parent = node.parent
     return (
         parent if parent is not None and parent.type == "decorated_definition" else node
     )
 
 
-def _is_class_member(node: Node) -> bool:
-    body = _with_decorators(node).parent
+def is_class_member(node: Node) -> bool:
+    body = with_decorators(node).parent
     return (
         body is not None
         and body.type == "block"

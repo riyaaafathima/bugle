@@ -1,3 +1,6 @@
+from bugle.modules.code_intelligence.infrastructure.ecmascript_references import (
+    EcmaScriptReferenceRules,
+)
 from bugle.modules.code_intelligence.infrastructure.ecmascript_symbols import (
     EcmaScriptSymbolRules,
 )
@@ -10,8 +13,18 @@ from bugle.modules.code_intelligence.infrastructure.grammar_registry import (
     GrammarRegistry,
     default_grammar_registry,
 )
+from bugle.modules.code_intelligence.infrastructure.python_references import (
+    PythonReferenceRules,
+)
 from bugle.modules.code_intelligence.infrastructure.python_symbols import (
     PythonSymbolRules,
+)
+from bugle.modules.code_intelligence.infrastructure.reference_extraction import (
+    ReferenceRules,
+    TreeSitterReferenceExtractor,
+)
+from bugle.modules.code_intelligence.infrastructure.reference_extractors import (
+    default_reference_extractors,
 )
 from bugle.modules.code_intelligence.infrastructure.symbol_extraction import (
     SymbolRecorder,
@@ -33,15 +46,20 @@ __all__ = [
     "PYTHON_GRAMMAR",
     "TSX_GRAMMAR",
     "TYPESCRIPT_GRAMMAR",
+    "EcmaScriptReferenceRules",
     "EcmaScriptSymbolRules",
     "Grammar",
     "GrammarRegistry",
+    "PythonReferenceRules",
     "PythonSymbolRules",
+    "ReferenceRules",
     "SymbolRecorder",
     "SymbolRules",
     "TreeSitterParser",
+    "TreeSitterReferenceExtractor",
     "TreeSitterSymbolExtractor",
     "collect_diagnostics",
     "default_grammar_registry",
+    "default_reference_extractors",
     "default_symbol_extractors",
 ]

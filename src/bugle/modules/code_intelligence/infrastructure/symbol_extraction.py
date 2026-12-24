@@ -49,8 +49,8 @@ class SymbolRecorder:
             language=self._parsed.language,
             path=self._parsed.path,
             qualified_name=qualified_name,
-            start=_position(span.start_point),
-            end=_position(span.end_point),
+            start=source_position(span.start_point),
+            end=source_position(span.end_point),
             parent_id=parent.id if parent is not None else None,
             is_async=is_async,
             decorators=decorators,
@@ -81,7 +81,7 @@ class SymbolRecorder:
                 ExtractionDiagnostic(
                     kind=ExtractionDiagnosticKind.UNNAMED_DECLARATION,
                     node_type=declaration.type,
-                    start=_position(declaration.start_point),
+                    start=source_position(declaration.start_point),
                 )
             )
             return None
@@ -162,5 +162,5 @@ def decorator_names(decorators: Iterable[Node]) -> tuple[str, ...]:
     )
 
 
-def _position(point: Point) -> SourcePosition:
+def source_position(point: Point) -> SourcePosition:
     return SourcePosition(line=point.row, column=point.column)

@@ -15,10 +15,10 @@ _FUNCTION_DECLARATIONS = frozenset(
     {"function_declaration", "generator_function_declaration"}
 )
 _METHOD_DECLARATIONS = frozenset({"method_definition", "abstract_method_signature"})
-_FUNCTION_VALUES = frozenset(
+FUNCTION_VALUES = frozenset(
     {"function_expression", "arrow_function", "generator_function"}
 )
-_CLASS_FIELDS = frozenset({"field_definition", "public_field_definition"})
+CLASS_FIELDS = frozenset({"field_definition", "public_field_definition"})
 
 
 class EcmaScriptSymbolRules:
@@ -47,7 +47,7 @@ class EcmaScriptSymbolRules:
             return recorder.add_declaration(
                 SymbolKind.METHOD, node, scope, decorators=_decorators(node)
             )
-        if node.type == "class" or node.type in _FUNCTION_VALUES:
+        if node.type == "class" or node.type in FUNCTION_VALUES:
             return _record_bound_value(node, scope, recorder)
         if node.type == "import_statement":
             _record_imports(node, scope, recorder)
@@ -68,7 +68,7 @@ def _record_bound_value(
         return recorder.add_declaration(
             kind, node, scope, name_node=name_node, span=binding
         )
-    if binding.type in _CLASS_FIELDS:
+    if binding.type in CLASS_FIELDS:
         name_node = binding.child_by_field_name(
             "property"
         ) or binding.child_by_field_name("name")
