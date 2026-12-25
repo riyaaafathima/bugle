@@ -29,6 +29,14 @@ class AnalysisJobStore(Protocol):
         """
         ...
 
+    def heartbeat(self, job_id: UUID, *, now: datetime) -> bool:
+        """Refresh ``heartbeat_at`` for a running job.
+
+        Updates only ``heartbeat_at`` and never moves it backwards. Returns
+        False, changing nothing, if the job is missing or not running.
+        """
+        ...
+
     def get_by_id(self, job_id: UUID) -> AnalysisJob | None: ...
 
     def get_active_by_repository_id(self, repository_id: UUID) -> AnalysisJob | None:

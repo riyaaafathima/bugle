@@ -99,6 +99,7 @@ class RunAnalysisJob:
         self._extract_relationships = extract_relationships
         self._graph_builder = graph_builder
         self._clock = clock
+        self._heartbeats_enabled = True
 
     def run(self, job_id: UUID) -> AnalysisJob | None:
         """Return the job's final state, or None if it was not claimable."""
@@ -107,6 +108,7 @@ class RunAnalysisJob:
             logger.info("Analysis job %s was not claimable; skipping", job_id)
             return None
         job, repository = claimed
+        self._heartbeats_enabled = True
 
         try:
             if repository is None:
@@ -136,15 +138,19 @@ class RunAnalysisJob:
         with self._workspaces.create(job.id) as workspace:
             cloned = self._clone_repository.clone(repository.remote_url, workspace)
             commit_sha = self._commits.resolve_head(cloned.workspace_path)
+            self._heartbeat(job)
             self._enter_stage(job, AnalysisStage.DISCOVERING_FILES)
             discovery = self._discovery.discover(workspace)
             self._enter_stage(job, AnalysisStage.PARSING)
             parse_result = self._parse_files.parse(workspace, discovery)
             self._enter_stage(job, AnalysisStage.BUILDING_GRAPH)
             symbols = self._extract_symbols.extract(parse_result)
+            self._heartbeat(job)
             relationships = self._extract_relationships.extract(parse_result, symbols)
+            self._heartbeat(job)
             graph = self._graph_builder.build(symbols, relationships)
             diagnostics = collect_stage_diagnostics(symbols, relationships, graph)
+            self._heartbeat(job)
             return AnalysisExecution(
                 commit_sha=commit_sha,
                 discovery=discovery,
@@ -154,6 +160,20 @@ class RunAnalysisJob:
                 graph=graph,
                 diagnostics=diagnostics,
             )
+
+    def _heartbeat(self, job: AnalysisJob) -> bool:
+        """Commit a short heartbeat update outside pipeline work."""
+        if not self._heartbeats_enabled:
+            return False
+        with self._transactions() as uow:
+            updated = uow.jobs.heartbeat(job.id, now=self._clock())
+        if not updated:
+            self._heartbeats_enabled = False
+            logger.info(
+                "Analysis job %s is no longer running; stopping heartbeat updates",
+                job.id,
+            )
+        return updated
 
     def _enter_stage(self, job: AnalysisJob, stage: AnalysisStage) -> None:
         with self._transactions() as uow:

@@ -193,6 +193,13 @@ class AnalysisJob:
 
         if self.started_at is not None and self.started_at < self.created_at:
             raise InvalidAnalysisJobError("started_at must not precede created_at.")
+        if (
+            self.last_dispatched_at is not None
+            and self.last_dispatched_at < self.created_at
+        ):
+            raise InvalidAnalysisJobError(
+                "last_dispatched_at must not precede created_at."
+            )
         if self.finished_at is not None and self.finished_at < (
             self.started_at or self.created_at
         ):

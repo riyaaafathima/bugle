@@ -89,6 +89,14 @@ class InMemoryJobs:
         self._state.jobs[job_id] = job.start(now=max(now, job.created_at))
         return True
 
+    def heartbeat(self, job_id: UUID, *, now: datetime) -> bool:
+        job = self._state.jobs.get(job_id)
+        if job is None or job.status is not AnalysisJobStatus.RUNNING:
+            return False
+        floor = job.heartbeat_at or job.started_at or job.created_at
+        self._state.jobs[job_id] = job.record_heartbeat(now=max(now, floor))
+        return True
+
     def save(self, job: AnalysisJob) -> None:
         if self.fail_on_save(job):
             raise RuntimeError(SECRET)
@@ -210,11 +218,13 @@ class FakeCommitResolver:
         self.error = error
         self.paths: list[Path] = []
         self.workspace_existed: list[bool] = []
+        self.on_resolve: Callable[[], None] = lambda: None
 
     def resolve_head(self, repository_path: Path) -> str:
         self.paths.append(repository_path)
         self.workspace_existed.append(repository_path.is_dir())
         assert (repository_path / "README.md").is_file()
+        self.on_resolve()
         if self.error is not None:
             raise self.error
         return COMMIT_SHA
@@ -515,7 +525,7 @@ class TestSuccessfulRun:
         assert running.stage is AnalysisStage.CLONING
         assert running.attempt == 1
         assert running.heartbeat_at == harness.now
-        assert harness.transactions.commits == 5
+        assert harness.transactions.commits == 9
 
     def test_finish_time_never_precedes_start_from_another_clock(
         self, harness: Harness
@@ -1168,6 +1178,144 @@ class TestGraphPersistence:
 
         assert harness.workspaces.entries() == []
         assert harness.stored_repository().status is RepositoryStatus.PENDING
+
+
+class TestHeartbeats:
+    def test_claim_initializes_the_first_heartbeat(self, harness: Harness) -> None:
+        observed: dict[str, object] = {}
+
+        def inspect_clone() -> None:
+            observed["open_transactions"] = harness.transactions.open_count
+            observed["job"] = harness.stored_job()
+
+        harness.git.on_clone = inspect_clone
+
+        harness.run()
+
+        running = observed["job"]
+        assert observed["open_transactions"] == 0
+        assert isinstance(running, AnalysisJob)
+        assert running.status is AnalysisJobStatus.RUNNING
+        assert running.stage is AnalysisStage.CLONING
+        assert running.heartbeat_at == harness.now
+        assert running.started_at == harness.now
+
+    def test_stage_transitions_refresh_heartbeat(self, harness: Harness) -> None:
+        observed: dict[str, AnalysisJob] = {}
+
+        def advance() -> None:
+            harness.now = harness.now + timedelta(seconds=1)
+
+        def inspect_discovery(_workspace: RepositoryWorkspace) -> None:
+            observed["discovery"] = harness.stored_job()
+            advance()
+
+        def inspect_parse(_workspace: RepositoryWorkspace) -> None:
+            observed["parse"] = harness.stored_job()
+            advance()
+
+        harness.discovery.on_discover = inspect_discovery
+        harness.parse_files.on_parse = inspect_parse
+
+        harness.run()
+
+        discovery = observed["discovery"]
+        parsing = observed["parse"]
+        assert discovery.stage is AnalysisStage.DISCOVERING_FILES
+        assert parsing.stage is AnalysisStage.PARSING
+        assert discovery.heartbeat_at is not None
+        assert parsing.heartbeat_at is not None
+        assert parsing.heartbeat_at > discovery.heartbeat_at
+        succeeded = harness.stored_job()
+        assert succeeded.stage is AnalysisStage.BUILDING_GRAPH
+        assert succeeded.heartbeat_at is not None
+        assert succeeded.heartbeat_at >= parsing.heartbeat_at
+
+    def test_explicit_heartbeat_refreshes_without_changing_stage(
+        self, harness: Harness
+    ) -> None:
+        observed: dict[str, AnalysisJob] = {}
+
+        def inspect_symbols() -> None:
+            observed["during_symbols"] = harness.stored_job()
+            harness.now = harness.now + timedelta(seconds=1)
+
+        def inspect_relationships() -> None:
+            observed["during_relationships"] = harness.stored_job()
+
+        harness.extract_symbols.on_extract = inspect_symbols
+        harness.extract_relationships.on_extract = inspect_relationships
+
+        harness.run()
+
+        during_symbols = observed["during_symbols"]
+        during_relationships = observed["during_relationships"]
+        assert during_symbols.stage is AnalysisStage.BUILDING_GRAPH
+        assert during_relationships.stage is AnalysisStage.BUILDING_GRAPH
+        assert during_symbols.heartbeat_at is not None
+        assert during_relationships.heartbeat_at is not None
+        assert during_relationships.heartbeat_at > during_symbols.heartbeat_at
+        assert during_relationships.status is AnalysisJobStatus.RUNNING
+        assert during_relationships.attempt == during_symbols.attempt
+        assert during_relationships.started_at == during_symbols.started_at
+
+    def test_heartbeat_during_clone_and_parsing_holds_no_transaction(
+        self, harness: Harness
+    ) -> None:
+        observed: dict[str, object] = {}
+
+        def inspect_clone() -> None:
+            observed["clone_open"] = harness.transactions.open_count
+
+        def inspect_parse(_workspace: RepositoryWorkspace) -> None:
+            observed["parse_open"] = harness.transactions.open_count
+
+        harness.git.on_clone = inspect_clone
+        harness.parse_files.on_parse = inspect_parse
+
+        harness.run()
+
+        assert observed["clone_open"] == 0
+        assert observed["parse_open"] == 0
+        assert harness.transactions.open_count == 0
+        assert harness.stored_job().status is AnalysisJobStatus.SUCCEEDED
+        assert harness.job.id in harness.transactions.committed.graphs
+
+    def test_later_heartbeats_stop_when_the_job_is_no_longer_running(
+        self, harness: Harness
+    ) -> None:
+        heartbeat_calls = {"count": 0}
+
+        def fail_during_symbols() -> None:
+            current = harness.stored_job()
+            harness.transactions.committed.jobs[current.id] = current.fail(
+                error_code="clone_failed",
+                error_message="Stopped.",
+                now=harness.now,
+            )
+
+        real_heartbeat = InMemoryJobs.heartbeat
+
+        def counting_heartbeat(
+            self: InMemoryJobs, job_id: UUID, *, now: datetime
+        ) -> bool:
+            heartbeat_calls["count"] += 1
+            return real_heartbeat(self, job_id, now=now)
+
+        harness.extract_symbols.on_extract = fail_during_symbols
+        InMemoryJobs.heartbeat = counting_heartbeat  # type: ignore[method-assign]
+        try:
+            result = harness.run()
+        finally:
+            InMemoryJobs.heartbeat = real_heartbeat  # type: ignore[method-assign]
+
+        stored = harness.stored_job()
+        assert stored.status is AnalysisJobStatus.FAILED
+        assert stored.error_code == "clone_failed"
+        assert result is not None
+        assert result.status is AnalysisJobStatus.FAILED
+        # Post-clone heartbeat still ran; later heartbeats stop after the miss.
+        assert heartbeat_calls["count"] == 2
 
 
 def test_production_wiring_builds_without_touching_the_database(

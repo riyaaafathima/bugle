@@ -213,6 +213,9 @@ def test_pipeline_clones_and_persists_success_without_holding_a_connection(
     assert stored_job is not None
     assert stored_job.status is AnalysisJobStatus.SUCCEEDED
     assert stored_job.stage is AnalysisStage.BUILDING_GRAPH
+    assert stored_job.heartbeat_at is not None
+    assert stored_job.started_at is not None
+    assert stored_job.heartbeat_at >= stored_job.started_at
     assert stored_job.commit_sha == _git("rev-parse", "HEAD", cwd=source)
     assert stored_repository is not None
     assert stored_repository.status is RepositoryStatus.READY

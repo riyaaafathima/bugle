@@ -63,6 +63,28 @@ class SqlAlchemyAnalysisJobStore:
         result = self._session.execute(statement)
         return result.rowcount == 1
 
+    def heartbeat(self, job_id: UUID, *, now: datetime) -> bool:
+        # Conditional UPDATE: only a running row matches, so a heartbeat cannot
+        # resurrect a terminal job or change lifecycle fields.
+        statement = (
+            update(AnalysisJobModel)
+            .where(
+                AnalysisJobModel.id == job_id,
+                AnalysisJobModel.status == AnalysisJobStatus.RUNNING,
+            )
+            .values(
+                heartbeat_at=func.greatest(
+                    now,
+                    AnalysisJobModel.heartbeat_at,
+                    AnalysisJobModel.started_at,
+                    AnalysisJobModel.created_at,
+                ),
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        result = self._session.execute(statement)
+        return result.rowcount == 1
+
     def get_by_id(self, job_id: UUID) -> AnalysisJob | None:
         model = self._session.get(AnalysisJobModel, job_id)
         return to_entity(model) if model is not None else None
