@@ -30,6 +30,7 @@ def create_celery_app(settings: Settings | None = None) -> Celery:
         task_queues=(Queue(ANALYSIS_QUEUE),),
         task_ignore_result=True,
         result_backend=None,
+        imports=("bugle.workers.analysis_tasks",),
     )
     return celery_app
 
