@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -103,6 +103,17 @@ def start_analysis(
                 result.job.id,
             )
             raise
+        try:
+            SqlAlchemyAnalysisJobStore(db).record_dispatch_attempt(
+                result.job.id, now=datetime.now(UTC)
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "Dispatched analysis job %s but failed to record last_dispatched_at",
+                result.job.id,
+            )
         response.headers["Location"] = analysis_job_location(result.job.id)
     else:
         response.status_code = 200

@@ -279,7 +279,7 @@ Current modules:
 
 **Purpose:** Host the Celery worker that picks up queued analysis jobs.
 
-`celery_app.py` configures the Redis broker. Analysis tasks acknowledge late, reject on worker loss, prefetch one message, and use an explicit Redis visibility timeout. `analysis_tasks.py` registers `execute_analysis`, which calls `RunAnalysisJob`. `dispatcher.py` publishes a newly committed job ID to that task. The API dispatches only after the database commit, and only when `StartAnalysis` created a new job. PostgreSQL remains the source of truth for job state.
+`celery_app.py` configures the Redis broker. Analysis tasks acknowledge late, reject on worker loss, prefetch one message, and use an explicit Redis visibility timeout. `analysis_tasks.py` registers `execute_analysis`, which calls `RunAnalysisJob`. `dispatcher.py` publishes a newly committed job ID to that task. The API dispatches only after the database commit, and only when `StartAnalysis` created a new job. After a successful dispatch the API records `last_dispatched_at`. `republish.py` is a one-shot recovery command that republishes queued jobs whose Celery message may have been lost. PostgreSQL remains the source of truth for job state. The atomic claim (`status = queued`) remains the only execution gate.
 
 ### `src/bugle/application/` — unused package-root placeholder
 

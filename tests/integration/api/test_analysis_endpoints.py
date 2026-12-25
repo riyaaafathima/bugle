@@ -29,8 +29,14 @@ RESPONSE_FIELDS = {
 
 @pytest.fixture(autouse=True)
 def require_analysis_jobs_table(database_engine: Engine) -> None:
-    if not inspect(database_engine).has_table("analysis_jobs"):
+    inspector = inspect(database_engine)
+    if not inspector.has_table("analysis_jobs"):
         pytest.skip("analysis_jobs table missing; run `alembic upgrade head`")
+    columns = {column["name"] for column in inspector.get_columns("analysis_jobs")}
+    if "last_dispatched_at" not in columns:
+        pytest.skip(
+            "analysis_jobs.last_dispatched_at missing; run `alembic upgrade head`"
+        )
 
 
 @pytest.fixture
@@ -76,6 +82,11 @@ class TestStartAnalysis:
         assert response.headers["location"] == f"/analyses/{body['job_id']}"
         assert _job_count(db_session, repository_id) == 1
         assert analysis_dispatcher.calls == [UUID(body["job_id"])]
+        db_session.expire_all()
+        stored = db_session.get(AnalysisJobModel, UUID(body["job_id"]))
+        assert stored is not None
+        assert stored.last_dispatched_at is not None
+        assert stored.status is AnalysisJobStatus.QUEUED
 
     def test_returns_existing_active_job_with_200(
         self,
@@ -169,6 +180,7 @@ class TestStartAnalysis:
         assert job.status is AnalysisJobStatus.QUEUED
         assert job.error_code is None
         assert job.error_message is None
+        assert job.last_dispatched_at is None
         assert analysis_dispatcher.calls == [job.id]
 
 

@@ -71,12 +71,19 @@ class AnalysisJob:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     heartbeat_at: datetime | None = None
+    last_dispatched_at: datetime | None = None
 
     def __post_init__(self) -> None:
         _set(self, "status", _coerce(AnalysisJobStatus, self.status, "status"))
         if self.stage is not None:
             _set(self, "stage", _coerce(AnalysisStage, self.stage, "stage"))
-        for name in ("created_at", "started_at", "finished_at", "heartbeat_at"):
+        for name in (
+            "created_at",
+            "started_at",
+            "finished_at",
+            "heartbeat_at",
+            "last_dispatched_at",
+        ):
             value = getattr(self, name)
             if value is not None or name == "created_at":
                 _set(self, name, _as_utc(value, name))

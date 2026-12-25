@@ -105,6 +105,21 @@ class TestSaveAndRetrieve:
                 now=BASE_TIME + timedelta(seconds=3),
             )
         )
+        job = AnalysisJob(
+            repository_id=job.repository_id,
+            id=job.id,
+            status=job.status,
+            stage=job.stage,
+            attempt=job.attempt,
+            commit_sha=job.commit_sha,
+            error_code=job.error_code,
+            error_message=job.error_message,
+            created_at=job.created_at,
+            started_at=job.started_at,
+            finished_at=job.finished_at,
+            heartbeat_at=job.heartbeat_at,
+            last_dispatched_at=BASE_TIME + timedelta(seconds=1),
+        )
 
         store.save(job)
         db_session.expunge_all()

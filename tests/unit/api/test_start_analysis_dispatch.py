@@ -38,6 +38,9 @@ class FakeSession:
     def rollback(self) -> None:
         self.events.append("rollback")
 
+    def execute(self, *_args: object, **_kwargs: object) -> None:
+        self.events.append("stamp")
+
 
 class FakeDispatcher:
     def __init__(self, session: FakeSession) -> None:
@@ -184,7 +187,7 @@ def test_database_commit_happens_before_dispatch(
     response = client.post(f"/repositories/{queued_job.repository_id}/analyses")
 
     assert response.status_code == 202
-    assert session.events == ["commit", "dispatch"]
+    assert session.events == ["commit", "dispatch", "stamp", "commit"]
     assert dispatcher.committed_before_dispatch == [True]
 
 

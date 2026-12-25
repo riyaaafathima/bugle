@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,9 @@ class Settings(BaseSettings):
     clone_max_bytes: int = 524_288_000
     clone_workspace_root: Path | None = None
     celery_broker_url: str = "redis://localhost:6379/0"
+    republish_batch_size: int = Field(default=50, ge=1)
+    republish_grace_period_seconds: int = Field(default=60, ge=0)
+    republish_dispatch_cooldown_seconds: int = Field(default=300, ge=1)
 
 
 @lru_cache

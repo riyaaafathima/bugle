@@ -16,6 +16,7 @@ def to_model(job: AnalysisJob) -> AnalysisJobModel:
         started_at=job.started_at,
         finished_at=job.finished_at,
         heartbeat_at=job.heartbeat_at,
+        last_dispatched_at=job.last_dispatched_at,
     )
 
 
@@ -33,4 +34,5 @@ def to_entity(model: AnalysisJobModel) -> AnalysisJob:
         started_at=model.started_at,
         finished_at=model.finished_at,
         heartbeat_at=model.heartbeat_at,
+        last_dispatched_at=model.last_dispatched_at,
     )

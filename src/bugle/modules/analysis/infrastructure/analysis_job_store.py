@@ -1,7 +1,8 @@
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -73,6 +74,61 @@ class SqlAlchemyAnalysisJobStore:
         )
         model = self._session.scalars(statement).one_or_none()
         return to_entity(model) if model is not None else None
+
+    def record_dispatch_attempt(self, job_id: UUID, *, now: datetime) -> None:
+        """Record that a dispatch was attempted, without changing job status."""
+        statement = (
+            update(AnalysisJobModel)
+            .where(AnalysisJobModel.id == job_id)
+            .values(
+                last_dispatched_at=func.greatest(now, AnalysisJobModel.created_at),
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        self._session.execute(statement)
+
+    def reserve_queued_for_republish(
+        self,
+        *,
+        now: datetime,
+        grace_period: timedelta,
+        cooldown: timedelta,
+        limit: int,
+    ) -> Sequence[UUID]:
+        """Lock eligible queued jobs and stamp a dispatch attempt.
+
+        Uses ``FOR UPDATE SKIP LOCKED`` so concurrent republishers do not
+        reserve the same rows. Status is left unchanged.
+        """
+        eligible = (
+            select(AnalysisJobModel.id)
+            .where(
+                AnalysisJobModel.status == AnalysisJobStatus.QUEUED,
+                AnalysisJobModel.created_at <= now - grace_period,
+                or_(
+                    AnalysisJobModel.last_dispatched_at.is_(None),
+                    AnalysisJobModel.last_dispatched_at <= now - cooldown,
+                ),
+            )
+            .order_by(AnalysisJobModel.created_at, AnalysisJobModel.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        job_ids = tuple(self._session.scalars(eligible))
+        if not job_ids:
+            return ()
+        self._session.execute(
+            update(AnalysisJobModel)
+            .where(
+                AnalysisJobModel.id.in_(job_ids),
+                AnalysisJobModel.status == AnalysisJobStatus.QUEUED,
+            )
+            .values(
+                last_dispatched_at=func.greatest(now, AnalysisJobModel.created_at),
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        return job_ids
 
     def get_latest_by_repository_id(self, repository_id: UUID) -> AnalysisJob | None:
         statement = (

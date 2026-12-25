@@ -22,6 +22,7 @@ def test_has_expected_columns_and_nullability() -> None:
         "started_at",
         "finished_at",
         "heartbeat_at",
+        "last_dispatched_at",
     }
 
     assert set(table.columns.keys()) == required | optional
@@ -37,7 +38,13 @@ def test_id_is_uuid_primary_key() -> None:
 
 
 def test_timestamps_are_timezone_aware() -> None:
-    for name in ("created_at", "started_at", "finished_at", "heartbeat_at"):
+    for name in (
+        "created_at",
+        "started_at",
+        "finished_at",
+        "heartbeat_at",
+        "last_dispatched_at",
+    ):
         column_type = table.c[name].type
         assert isinstance(column_type, DateTime)
         assert column_type.timezone is True, name

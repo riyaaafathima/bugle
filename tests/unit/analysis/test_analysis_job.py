@@ -54,6 +54,7 @@ class TestCreation:
         assert job.started_at is None
         assert job.finished_at is None
         assert job.heartbeat_at is None
+        assert job.last_dispatched_at is None
         assert job.is_active
         assert not job.is_terminal
 
@@ -69,10 +70,15 @@ class TestCreation:
     def test_normalizes_timestamps_to_utc(self) -> None:
         ist = timezone(timedelta(hours=5, minutes=30))
 
-        job = make_job(created_at=datetime(2026, 1, 1, 17, 30, tzinfo=ist))
+        job = make_job(
+            created_at=datetime(2026, 1, 1, 17, 30, tzinfo=ist),
+            last_dispatched_at=datetime(2026, 1, 1, 17, 31, tzinfo=ist),
+        )
 
         assert job.created_at == CREATED_AT
         assert job.created_at.tzinfo is UTC
+        assert job.last_dispatched_at == CREATED_AT + timedelta(minutes=1)
+        assert job.last_dispatched_at.tzinfo is UTC
 
     def test_is_immutable(self) -> None:
         job = make_job()
@@ -182,6 +188,14 @@ class TestValidation:
         with pytest.raises(InvalidAnalysisJobError, match="started_at"):
             running_job(started_at=CREATED_AT - timedelta(seconds=1))
 
+    def test_rejects_dispatch_before_creation(self) -> None:
+        with pytest.raises(InvalidAnalysisJobError, match="last_dispatched_at"):
+            make_job(last_dispatched_at=CREATED_AT - timedelta(seconds=1))
+
+    def test_rejects_naive_last_dispatched_at(self) -> None:
+        with pytest.raises(InvalidAnalysisJobError, match="timezone-aware"):
+            make_job(last_dispatched_at=datetime(2026, 1, 1, 12, 1))
+
 
 class TestTransitions:
     def test_start_claims_a_queued_job(self) -> None:
@@ -194,6 +208,7 @@ class TestTransitions:
         assert job.attempt == 1
         assert job.started_at == now
         assert job.heartbeat_at == now
+        assert job.last_dispatched_at is None
 
     def test_transitions_return_new_instances(self) -> None:
         queued = make_job()
