@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, inspect, select
 from sqlalchemy.orm import Session
 
-from bugle.modules.analysis.domain import AnalysisJob, AnalysisStage
+from bugle.modules.analysis.domain import AnalysisJob, AnalysisJobStatus, AnalysisStage
 from bugle.modules.analysis.infrastructure import (
     AnalysisJobModel,
     SqlAlchemyAnalysisJobStore,
@@ -55,7 +55,11 @@ def _store_committed(session: Session, job: AnalysisJob) -> None:
 
 class TestStartAnalysis:
     def test_queues_new_job_with_202_and_location(
-        self, api_client: TestClient, db_session: Session, repository_id: UUID
+        self,
+        api_client: TestClient,
+        db_session: Session,
+        repository_id: UUID,
+        analysis_dispatcher,
     ) -> None:
         response = api_client.post(f"/repositories/{repository_id}/analyses")
 
@@ -71,9 +75,14 @@ class TestStartAnalysis:
             assert body[field] is None
         assert response.headers["location"] == f"/analyses/{body['job_id']}"
         assert _job_count(db_session, repository_id) == 1
+        assert analysis_dispatcher.calls == [UUID(body["job_id"])]
 
     def test_returns_existing_active_job_with_200(
-        self, api_client: TestClient, db_session: Session, repository_id: UUID
+        self,
+        api_client: TestClient,
+        db_session: Session,
+        repository_id: UUID,
+        analysis_dispatcher,
     ) -> None:
         first = api_client.post(f"/repositories/{repository_id}/analyses")
 
@@ -84,6 +93,7 @@ class TestStartAnalysis:
         assert second.json() == first.json()
         assert "location" not in second.headers
         assert _job_count(db_session, repository_id) == 1
+        assert analysis_dispatcher.calls == [UUID(first.json()["job_id"])]
 
     def test_returns_running_job_instead_of_queueing_another(
         self, api_client: TestClient, db_session: Session, repository_id: UUID
@@ -132,6 +142,34 @@ class TestStartAnalysis:
         response = api_client.post("/repositories/not-a-uuid/analyses")
 
         assert response.status_code == 422
+
+    def test_dispatch_failure_leaves_the_queued_job_unfailed(
+        self,
+        api_client_http_errors: TestClient,
+        db_session: Session,
+        analysis_dispatcher,
+    ) -> None:
+        created = api_client_http_errors.post(
+            "/repositories", json={"remote_url": REMOTE_URL}
+        )
+        repository_id = UUID(created.json()["id"])
+        analysis_dispatcher.error = ConnectionError("redis unavailable")
+
+        response = api_client_http_errors.post(
+            f"/repositories/{repository_id}/analyses"
+        )
+
+        assert response.status_code == 500
+        db_session.expire_all()
+        job = db_session.scalars(
+            select(AnalysisJobModel).where(
+                AnalysisJobModel.repository_id == repository_id
+            )
+        ).one()
+        assert job.status is AnalysisJobStatus.QUEUED
+        assert job.error_code is None
+        assert job.error_message is None
+        assert analysis_dispatcher.calls == [job.id]
 
 
 class TestGetAnalysisJob:

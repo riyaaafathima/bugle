@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from bugle.infrastructure.database import get_db
 from bugle.modules.analysis.application import (
+    AnalysisJobDispatcher,
     AnalysisJobNotFoundError,
     GetAnalysisJob,
     StartAnalysis,
@@ -16,6 +18,9 @@ from bugle.modules.analysis.domain import AnalysisJob, AnalysisJobStatus, Analys
 from bugle.modules.analysis.infrastructure import SqlAlchemyAnalysisJobStore
 from bugle.modules.repository.application import RepositoryNotFoundError
 from bugle.modules.repository.infrastructure import SqlAlchemyRepositoryStore
+from bugle.workers.dispatcher import CeleryAnalysisJobDispatcher
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["analyses"])
 
@@ -52,6 +57,10 @@ def analysis_job_location(job_id: UUID) -> str:
     return f"/analyses/{job_id}"
 
 
+def get_analysis_job_dispatcher() -> AnalysisJobDispatcher:
+    return CeleryAnalysisJobDispatcher()
+
+
 @router.post(
     "/repositories/{repository_id}/analyses",
     response_model=AnalysisJobResponse,
@@ -69,6 +78,7 @@ def start_analysis(
     repository_id: UUID,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
+    dispatcher: Annotated[AnalysisJobDispatcher, Depends(get_analysis_job_dispatcher)],
 ) -> AnalysisJobResponse:
     use_case = StartAnalysis(
         SqlAlchemyRepositoryStore(db), SqlAlchemyAnalysisJobStore(db)
@@ -83,6 +93,16 @@ def start_analysis(
         db.rollback()
         raise
     if result.created:
+        try:
+            dispatcher.dispatch(result.job.id)
+        except Exception:
+            # Commit and Redis publication are not atomic. Keep the queued job
+            # so it can be recovered later; do not mark it failed.
+            logger.exception(
+                "Failed to dispatch analysis job %s; job remains queued",
+                result.job.id,
+            )
+            raise
         response.headers["Location"] = analysis_job_location(result.job.id)
     else:
         response.status_code = 200

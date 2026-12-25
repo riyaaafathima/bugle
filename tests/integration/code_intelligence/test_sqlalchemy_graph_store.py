@@ -219,6 +219,23 @@ def _count(
     )
 
 
+def _graph_count(session: Session, analysis_job_id: UUID) -> int:
+    return session.scalar(
+        select(func.count())
+        .select_from(CodeGraphModel)
+        .where(CodeGraphModel.analysis_job_id == analysis_job_id)
+    )
+
+
+def _node_count_for_job(session: Session, analysis_job_id: UUID) -> int:
+    return session.scalar(
+        select(func.count())
+        .select_from(CodeGraphNodeModel)
+        .join(CodeGraphModel, CodeGraphNodeModel.graph_id == CodeGraphModel.id)
+        .where(CodeGraphModel.analysis_job_id == analysis_job_id)
+    )
+
+
 class TestSave:
     def test_persists_nodes_edges_and_header_counts(
         self,
@@ -377,14 +394,12 @@ class TestDuplicateAndIntegrity:
             store.save(analysis_job_id, _graph(), (invalid,))
 
         assert _header(db_session, analysis_job_id) is None
-        assert (
-            db_session.scalar(select(func.count()).select_from(CodeGraphNodeModel)) == 0
-        )
+        assert _node_count_for_job(db_session, analysis_job_id) == 0
         store.save(analysis_job_id, _graph(), _diagnostics())
         loaded = store.get_by_analysis_job_id(analysis_job_id)
         assert loaded is not None
         assert loaded.diagnostics == _diagnostics()
-        assert db_session.scalar(select(func.count()).select_from(CodeGraphModel)) == 1
+        assert _graph_count(db_session, analysis_job_id) == 1
 
 
 class TestRetrieval:

@@ -277,11 +277,9 @@ Current modules:
 
 **Layer:** Workers.
 
-**Purpose:** Host the process that will pick up queued analysis jobs.
+**Purpose:** Host the Celery worker that picks up queued analysis jobs.
 
-The folder exists and is currently empty. The analysis runner is already prepared for it: `build_run_analysis_job()` in `modules/analysis/infrastructure/run_analysis_job.py` wires production Git, workspace, and database adapters “for a worker entry point.”
-
-Until that worker exists, `POST /repositories/{id}/analyses` still queues a job in PostgreSQL. The job stays `queued` until something calls `RunAnalysisJob.run(job_id)`.
+`celery_app.py` configures the Redis broker. `analysis_tasks.py` registers `execute_analysis`, which calls `RunAnalysisJob`. `dispatcher.py` publishes a newly committed job ID to that task. The API dispatches only after the database commit, and only when `StartAnalysis` created a new job.
 
 ### `src/bugle/application/` — unused package-root placeholder
 
@@ -714,11 +712,15 @@ Client
        analysis_jobs insert (partial unique index on active jobs)
   → api
        db.commit()
-       created=True  → 202 + Location: /analyses/{job_id}
-       created=False → 200 (same job body, no Location)
+       created=True  → dispatch job ID to Celery, then 202 + Location: /analyses/{job_id}
+       created=False → 200 (same job body, no Location, no second dispatch)
 ```
 
 **Why 202:** the HTTP request only **accepts** the work. Cloning is not done here. That keeps the API responsive and keeps Git/network failure out of the request thread.
+
+**Dispatch order:** the API commits the queued job first, then publishes only the job ID string to the existing Celery task. Returning an already queued or running job does not enqueue another task. `StartAnalysis` and `RunAnalysisJob` stay unaware of FastAPI and Celery.
+
+**Reliability limitation:** PostgreSQL commit and Redis publication are not atomic. If dispatch fails after commit, the job stays `queued` and is **not** marked failed. The failure is logged and returned as an HTTP 500. Retrying `POST` while that job is still active returns `200` and does **not** dispatch again. A later recovery path (for example a transactional outbox) is not implemented yet.
 
 **Idempotency:** posting again while a job is still `queued` or `running` returns the existing job with `200`. The database unique index is the last line of defence if two requests arrive at the same time.
 
@@ -844,10 +846,10 @@ Response fields: `id`, `name`, `remote_url` (canonical `.git` URL), `default_bra
 
 | | |
 |---|---|
-| Success | `202` new job queued, header `Location: /analyses/{job_id}` |
+| Success | `202` new job queued and dispatched, header `Location: /analyses/{job_id}` |
 | Also | `200` if that repository already has a queued or running job |
-| Errors | `404` repository not found; `422` invalid UUID |
-| Layer path | API → `StartAnalysis` → repository store + job store → `analysis_jobs` table |
+| Errors | `404` repository not found; `422` invalid UUID; `500` if Celery dispatch fails after the job was committed |
+| Layer path | API → `StartAnalysis` → commit → Celery dispatch of the job ID → `analysis_jobs` table |
 
 ### `GET /analyses/{job_id}`
 
