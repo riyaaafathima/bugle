@@ -57,6 +57,17 @@ def test_execute_analysis_is_registered_with_the_expected_name() -> None:
     assert task.name == EXECUTE_ANALYSIS_TASK
     assert celery_app.conf.imports == ("bugle.workers.analysis_tasks",)
     assert celery_app.conf.task_default_queue == "analysis"
+    queue_names = [queue.name for queue in celery_app.conf.task_queues]
+    assert queue_names == ["analysis"]
+
+
+def test_registered_task_uses_late_acks_and_rejects_on_worker_lost() -> None:
+    task = celery_app.tasks[EXECUTE_ANALYSIS_TASK]
+
+    assert task.acks_late is True
+    assert task.reject_on_worker_lost is True
+    assert task.acks_on_failure is True
+    assert task.acks_on_timeout is True
 
 
 def test_valid_uuid_is_delegated_to_run_analysis_job(

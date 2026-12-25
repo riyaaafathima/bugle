@@ -7,6 +7,7 @@ from celery import Celery
 from bugle.core.settings import Settings, get_settings
 from bugle.workers.celery_app import (
     ANALYSIS_QUEUE,
+    REDIS_VISIBILITY_TIMEOUT_SECONDS,
     check_broker_connection,
     create_celery_app,
 )
@@ -79,6 +80,44 @@ def test_timezone_and_broker_retry_configuration() -> None:
     assert celery_app.conf.broker_connection_retry is True
     assert celery_app.conf.broker_connection_retry_on_startup is True
     assert celery_app.conf.broker_connection_max_retries == 10
+    assert celery_app.conf.result_backend is None
+    assert celery_app.conf.task_ignore_result is True
+
+
+def test_late_acknowledgement_and_worker_loss_rejection_are_enabled() -> None:
+    celery_app = create_celery_app(
+        Settings(celery_broker_url="redis://localhost:6379/0")
+    )
+
+    assert celery_app.conf.task_acks_late is True
+    assert celery_app.conf.task_reject_on_worker_lost is True
+    assert celery_app.conf.task_acks_on_failure_or_timeout is True
+
+
+def test_worker_prefetch_multiplier_is_one() -> None:
+    celery_app = create_celery_app(
+        Settings(celery_broker_url="redis://localhost:6379/0")
+    )
+
+    assert celery_app.conf.worker_prefetch_multiplier == 1
+
+
+def test_redis_visibility_timeout_is_explicitly_configured() -> None:
+    celery_app = create_celery_app(
+        Settings(celery_broker_url="redis://localhost:6379/0")
+    )
+
+    assert REDIS_VISIBILITY_TIMEOUT_SECONDS == 3600
+    assert celery_app.conf.broker_transport_options == {
+        "visibility_timeout": REDIS_VISIBILITY_TIMEOUT_SECONDS,
+    }
+
+
+def test_result_backend_remains_disabled() -> None:
+    celery_app = create_celery_app(
+        Settings(celery_broker_url="redis://localhost:6379/0")
+    )
+
     assert celery_app.conf.result_backend is None
     assert celery_app.conf.task_ignore_result is True
 
