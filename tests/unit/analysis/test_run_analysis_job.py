@@ -97,6 +97,48 @@ class InMemoryJobs:
         self._state.jobs[job_id] = job.record_heartbeat(now=max(now, floor))
         return True
 
+    def enter_stage(self, job_id: UUID, stage: AnalysisStage, *, now: datetime) -> bool:
+        job = self._state.jobs.get(job_id)
+        if job is None or job.status is not AnalysisJobStatus.RUNNING:
+            return False
+        floor = job.heartbeat_at or job.started_at or job.created_at
+        updated = job.enter_stage(stage, now=max(now, floor))
+        if self.fail_on_save(updated):
+            raise RuntimeError(SECRET)
+        self._state.jobs[job_id] = updated
+        return True
+
+    def succeed(self, job_id: UUID, *, commit_sha: str, now: datetime) -> bool:
+        job = self._state.jobs.get(job_id)
+        if job is None or job.status is not AnalysisJobStatus.RUNNING:
+            return False
+        finished = max(now, job.started_at or job.created_at)
+        updated = job.record_commit(commit_sha).succeed(now=finished)
+        if self.fail_on_save(updated):
+            raise RuntimeError(SECRET)
+        self._state.jobs[job_id] = updated
+        return True
+
+    def fail(
+        self,
+        job_id: UUID,
+        *,
+        error_code: str,
+        error_message: str,
+        now: datetime,
+    ) -> bool:
+        job = self._state.jobs.get(job_id)
+        if job is None or not job.is_active:
+            return False
+        finished = max(now, job.started_at or job.created_at)
+        updated = job.fail(
+            error_code=error_code, error_message=error_message, now=finished
+        )
+        if self.fail_on_save(updated):
+            raise RuntimeError(SECRET)
+        self._state.jobs[job_id] = updated
+        return True
+
     def save(self, job: AnalysisJob) -> None:
         if self.fail_on_save(job):
             raise RuntimeError(SECRET)
@@ -1280,6 +1322,51 @@ class TestHeartbeats:
         assert harness.transactions.open_count == 0
         assert harness.stored_job().status is AnalysisJobStatus.SUCCEEDED
         assert harness.job.id in harness.transactions.committed.graphs
+
+    def test_stage_transition_after_recovery_does_not_resurrect_the_job(
+        self, harness: Harness
+    ) -> None:
+        def recover_during_clone() -> None:
+            current = harness.stored_job()
+            harness.transactions.committed.jobs[current.id] = current.fail(
+                error_code="worker_lost",
+                error_message="The analysis worker stopped responding.",
+                now=harness.now,
+            )
+
+        harness.git.on_clone = recover_during_clone
+
+        result = harness.run()
+
+        stored = harness.stored_job()
+        assert stored.status is AnalysisJobStatus.FAILED
+        assert stored.stage is AnalysisStage.CLONING
+        assert stored.error_code == "worker_lost"
+        assert result is not None
+        assert result.status is AnalysisJobStatus.FAILED
+
+    def test_success_after_recovery_does_not_persist_a_graph(
+        self, harness: Harness
+    ) -> None:
+        def recover_before_success() -> None:
+            current = harness.stored_job()
+            harness.transactions.committed.jobs[current.id] = current.fail(
+                error_code="worker_lost",
+                error_message="The analysis worker stopped responding.",
+                now=harness.now,
+            )
+
+        harness.graph_builder.on_build = recover_before_success
+
+        result = harness.run()
+
+        stored = harness.stored_job()
+        assert stored.status is AnalysisJobStatus.FAILED
+        assert stored.error_code == "worker_lost"
+        assert result is not None
+        assert result.status is AnalysisJobStatus.FAILED
+        assert harness.job.id not in harness.transactions.committed.graphs
+        assert harness.stored_repository().status is RepositoryStatus.PENDING
 
     def test_later_heartbeats_stop_when_the_job_is_no_longer_running(
         self, harness: Harness

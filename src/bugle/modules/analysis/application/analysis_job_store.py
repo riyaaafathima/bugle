@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from bugle.modules.analysis.domain import AnalysisJob
+from bugle.modules.analysis.domain import AnalysisJob, AnalysisStage
 
 
 class AnalysisJobStore(Protocol):
@@ -34,6 +34,37 @@ class AnalysisJobStore(Protocol):
 
         Updates only ``heartbeat_at`` and never moves it backwards. Returns
         False, changing nothing, if the job is missing or not running.
+        """
+        ...
+
+    def enter_stage(self, job_id: UUID, stage: AnalysisStage, *, now: datetime) -> bool:
+        """Move a running job to ``stage`` and refresh ``heartbeat_at``.
+
+        Updates only ``stage`` and ``heartbeat_at``. Returns False, changing
+        nothing, if the job is missing or not running.
+        """
+        ...
+
+    def succeed(self, job_id: UUID, *, commit_sha: str, now: datetime) -> bool:
+        """Mark a running job succeeded and persist ``commit_sha``.
+
+        Returns False, changing nothing, if the job is missing or not running.
+        """
+        ...
+
+    def fail(
+        self,
+        job_id: UUID,
+        *,
+        error_code: str,
+        error_message: str,
+        now: datetime,
+    ) -> bool:
+        """Mark an active job failed.
+
+        Queued jobs remain eligible so existing failure recording can still
+        close a job that never started. Returns False, changing nothing, if the
+        job is missing or already terminal.
         """
         ...
 

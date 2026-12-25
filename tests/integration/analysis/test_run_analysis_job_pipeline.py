@@ -1,6 +1,7 @@
 import os
 import subprocess
 from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -331,7 +332,7 @@ def test_pipeline_persists_graph_job_success_and_ready_in_one_transaction(
     git = LocalMirrorGitClient({remote_url: source})
     sessions_seen: dict[str, object] = {}
     original_graph_save = SqlAlchemyGraphStore.save
-    original_job_save = SqlAlchemyAnalysisJobStore.save
+    original_job_succeed = SqlAlchemyAnalysisJobStore.succeed
     original_repository_save = SqlAlchemyRepositoryStore.save
 
     def tracking_graph_save(
@@ -343,12 +344,15 @@ def test_pipeline_persists_graph_job_success_and_ready_in_one_transaction(
         sessions_seen["graph"] = self._session
         original_graph_save(self, analysis_job_id, graph, diagnostics)
 
-    def tracking_job_save(
-        self: SqlAlchemyAnalysisJobStore, stored: AnalysisJob
-    ) -> None:
-        if stored.status is AnalysisJobStatus.SUCCEEDED:
-            sessions_seen["job"] = self._session
-        original_job_save(self, stored)
+    def tracking_job_succeed(
+        self: SqlAlchemyAnalysisJobStore,
+        job_id: UUID,
+        *,
+        commit_sha: str,
+        now: datetime,
+    ) -> bool:
+        sessions_seen["job"] = self._session
+        return original_job_succeed(self, job_id, commit_sha=commit_sha, now=now)
 
     def tracking_repository_save(
         self: SqlAlchemyRepositoryStore, stored: Repository
@@ -358,7 +362,7 @@ def test_pipeline_persists_graph_job_success_and_ready_in_one_transaction(
         original_repository_save(self, stored)
 
     monkeypatch.setattr(SqlAlchemyGraphStore, "save", tracking_graph_save)
-    monkeypatch.setattr(SqlAlchemyAnalysisJobStore, "save", tracking_job_save)
+    monkeypatch.setattr(SqlAlchemyAnalysisJobStore, "succeed", tracking_job_succeed)
     monkeypatch.setattr(SqlAlchemyRepositoryStore, "save", tracking_repository_save)
 
     _use_case(worker_sessions, git, tmp_path / "workspaces").run(job.id)

@@ -85,6 +85,79 @@ class SqlAlchemyAnalysisJobStore:
         result = self._session.execute(statement)
         return result.rowcount == 1
 
+    def enter_stage(self, job_id: UUID, stage: AnalysisStage, *, now: datetime) -> bool:
+        statement = (
+            update(AnalysisJobModel)
+            .where(
+                AnalysisJobModel.id == job_id,
+                AnalysisJobModel.status == AnalysisJobStatus.RUNNING,
+            )
+            .values(
+                stage=stage,
+                heartbeat_at=func.greatest(
+                    now,
+                    AnalysisJobModel.heartbeat_at,
+                    AnalysisJobModel.started_at,
+                    AnalysisJobModel.created_at,
+                ),
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        result = self._session.execute(statement)
+        return result.rowcount == 1
+
+    def succeed(self, job_id: UUID, *, commit_sha: str, now: datetime) -> bool:
+        statement = (
+            update(AnalysisJobModel)
+            .where(
+                AnalysisJobModel.id == job_id,
+                AnalysisJobModel.status == AnalysisJobStatus.RUNNING,
+            )
+            .values(
+                status=AnalysisJobStatus.SUCCEEDED,
+                commit_sha=commit_sha,
+                finished_at=func.greatest(
+                    now,
+                    AnalysisJobModel.started_at,
+                    AnalysisJobModel.created_at,
+                ),
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        result = self._session.execute(statement)
+        return result.rowcount == 1
+
+    def fail(
+        self,
+        job_id: UUID,
+        *,
+        error_code: str,
+        error_message: str,
+        now: datetime,
+    ) -> bool:
+        # Queued jobs stay eligible: domain fail() and the runner already allow
+        # an active job that never started to be closed as failed.
+        statement = (
+            update(AnalysisJobModel)
+            .where(
+                AnalysisJobModel.id == job_id,
+                AnalysisJobModel.status.in_(ACTIVE_STATUSES),
+            )
+            .values(
+                status=AnalysisJobStatus.FAILED,
+                error_code=error_code,
+                error_message=error_message,
+                finished_at=func.greatest(
+                    now,
+                    AnalysisJobModel.started_at,
+                    AnalysisJobModel.created_at,
+                ),
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        result = self._session.execute(statement)
+        return result.rowcount == 1
+
     def get_by_id(self, job_id: UUID) -> AnalysisJob | None:
         model = self._session.get(AnalysisJobModel, job_id)
         return to_entity(model) if model is not None else None

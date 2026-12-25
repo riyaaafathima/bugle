@@ -12,7 +12,6 @@ from bugle.modules.analysis.application.failures import (
 from bugle.modules.analysis.application.unit_of_work import AnalysisUnitOfWorkFactory
 from bugle.modules.analysis.domain import (
     AnalysisJob,
-    AnalysisJobStatus,
     AnalysisStage,
 )
 from bugle.modules.code_intelligence.application.build_graph import (
@@ -177,43 +176,34 @@ class RunAnalysisJob:
 
     def _enter_stage(self, job: AnalysisJob, stage: AnalysisStage) -> None:
         with self._transactions() as uow:
-            current = uow.jobs.get_by_id(job.id)
-            if current is None or current.status is not AnalysisJobStatus.RUNNING:
+            if not uow.jobs.enter_stage(job.id, stage, now=self._clock()):
                 raise RuntimeError(f"Analysis job {job.id} is no longer running.")
-            uow.jobs.save(current.enter_stage(stage, now=self._clock()))
 
     def _succeed(
         self, job: AnalysisJob, execution: AnalysisExecution
     ) -> AnalysisJob | None:
         with self._transactions() as uow:
-            current = uow.jobs.get_by_id(job.id)
-            if current is None or current.status is not AnalysisJobStatus.RUNNING:
-                return current
+            # Conditional success first: a lost race must not persist a graph.
+            if not uow.jobs.succeed(
+                job.id, commit_sha=execution.commit_sha, now=self._clock()
+            ):
+                return uow.jobs.get_by_id(job.id)
             uow.graphs.save(job.id, execution.graph.graph, execution.diagnostics)
-            completed = current.record_commit(execution.commit_sha).succeed(
-                now=self._finish_time(current)
-            )
-            uow.jobs.save(completed)
-            repository = uow.repositories.get_by_id(current.repository_id)
+            repository = uow.repositories.get_by_id(job.repository_id)
             if repository is not None:
                 uow.repositories.save(
                     replace(repository, status=RepositoryStatus.READY)
                 )
-            return completed
+            return uow.jobs.get_by_id(job.id)
 
     def _fail(self, job: AnalysisJob, failure: JobFailure) -> AnalysisJob | None:
         with self._transactions() as uow:
-            current = uow.jobs.get_by_id(job.id)
-            if current is None or not current.is_active:
-                return current
-            failed = current.fail(
+            # Queued jobs remain eligible so a claimed-then-failed path is not
+            # the only way to close an active job. Terminal rows are left alone.
+            uow.jobs.fail(
+                job.id,
                 error_code=failure.code,
                 error_message=failure.message,
-                now=self._finish_time(current),
+                now=self._clock(),
             )
-            uow.jobs.save(failed)
-            return failed
-
-    def _finish_time(self, job: AnalysisJob) -> datetime:
-        # started_at may come from another clock (the API's or the database's).
-        return max(self._clock(), job.started_at or job.created_at)
+            return uow.jobs.get_by_id(job.id)
