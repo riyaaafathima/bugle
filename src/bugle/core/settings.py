@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     clone_timeout_seconds: int = 120
     clone_max_bytes: int = 524_288_000
     clone_workspace_root: Path | None = None
+    celery_broker_url: str = "redis://localhost:6379/0"
 
 
 @lru_cache
