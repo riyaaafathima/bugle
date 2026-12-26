@@ -1,3 +1,6 @@
+from bugle.modules.analysis.infrastructure.analysis_job_outbox_store import (
+    SqlAlchemyAnalysisJobOutboxStore,
+)
 from bugle.modules.analysis.infrastructure.analysis_job_store import (
     SqlAlchemyAnalysisJobStore,
 )
@@ -30,6 +33,7 @@ __all__ = [
     "OUTBOX_UNPUBLISHED_INDEX",
     "AnalysisJobModel",
     "AnalysisJobOutboxModel",
+    "SqlAlchemyAnalysisJobOutboxStore",
     "SqlAlchemyAnalysisJobStore",
     "SqlAlchemyAnalysisUnitOfWork",
     "SqlAlchemyAnalysisUnitOfWorkFactory",

@@ -1,6 +1,9 @@
 from contextlib import AbstractContextManager
 from typing import Protocol
 
+from bugle.modules.analysis.application.analysis_job_outbox_store import (
+    AnalysisJobOutboxStore,
+)
 from bugle.modules.analysis.application.analysis_job_store import AnalysisJobStore
 from bugle.modules.code_intelligence.application.graph_store import GraphStore
 from bugle.modules.repository.application import RepositoryStore
@@ -17,6 +20,9 @@ class AnalysisUnitOfWork(Protocol):
 
     @property
     def graphs(self) -> GraphStore: ...
+
+    @property
+    def outbox(self) -> AnalysisJobOutboxStore: ...
 
 
 class AnalysisUnitOfWorkFactory(Protocol):

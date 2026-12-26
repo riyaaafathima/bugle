@@ -14,8 +14,8 @@ UNIT_OF_WORK_MODULE = (
 )
 
 
-def test_unit_of_work_exposes_jobs_repositories_and_graphs() -> None:
-    assert {"jobs", "repositories", "graphs"} <= set(
+def test_unit_of_work_exposes_jobs_repositories_graphs_and_outbox() -> None:
+    assert {"jobs", "repositories", "graphs", "outbox"} <= set(
         AnalysisUnitOfWork.__annotations__
     ) | {name for name in dir(AnalysisUnitOfWork) if not name.startswith("_")}
 
@@ -37,5 +37,7 @@ def test_unit_of_work_protocol_depends_on_graph_store_port() -> None:
 
     assert "sqlalchemy" not in imported
     assert "GraphStore" in source
+    assert "AnalysisJobOutboxStore" in source
     assert "SqlAlchemyGraphStore" not in source
+    assert "SqlAlchemyAnalysisJobOutboxStore" not in source
     assert "bugle.infrastructure" not in source

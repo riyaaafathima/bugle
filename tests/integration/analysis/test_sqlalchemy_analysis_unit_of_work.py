@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from bugle.infrastructure.database import session_scope
 from bugle.modules.analysis.domain import AnalysisJob
 from bugle.modules.analysis.infrastructure import (
+    SqlAlchemyAnalysisJobOutboxStore,
     SqlAlchemyAnalysisJobStore,
     SqlAlchemyAnalysisUnitOfWorkFactory,
 )
@@ -113,6 +114,7 @@ class TestSharedSession:
             assert isinstance(uow.jobs, SqlAlchemyAnalysisJobStore)
             assert isinstance(uow.repositories, SqlAlchemyRepositoryStore)
             assert isinstance(uow.graphs, SqlAlchemyGraphStore)
+            assert isinstance(uow.outbox, SqlAlchemyAnalysisJobOutboxStore)
 
     def test_stores_share_the_same_session(
         self, worker_sessions: sessionmaker[Session]
@@ -122,6 +124,7 @@ class TestSharedSession:
         with factory() as uow:
             assert uow.jobs._session is uow.repositories._session
             assert uow.jobs._session is uow.graphs._session
+            assert uow.jobs._session is uow.outbox._session
 
 
 class TestCommitAndRollback:

@@ -1,3 +1,6 @@
+from bugle.modules.analysis.application.analysis_job_outbox_store import (
+    AnalysisJobOutboxStore,
+)
 from bugle.modules.analysis.application.analysis_job_store import AnalysisJobStore
 from bugle.modules.analysis.application.dispatcher import AnalysisJobDispatcher
 from bugle.modules.analysis.application.exceptions import (
@@ -32,6 +35,7 @@ __all__ = [
     "AnalysisApplicationError",
     "AnalysisJobDispatcher",
     "AnalysisJobNotFoundError",
+    "AnalysisJobOutboxStore",
     "AnalysisJobStore",
     "AnalysisUnitOfWork",
     "AnalysisUnitOfWorkFactory",

@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session, sessionmaker
 
 from bugle.infrastructure.database import session_scope
+from bugle.modules.analysis.infrastructure.analysis_job_outbox_store import (
+    SqlAlchemyAnalysisJobOutboxStore,
+)
 from bugle.modules.analysis.infrastructure.analysis_job_store import (
     SqlAlchemyAnalysisJobStore,
 )
@@ -19,6 +22,7 @@ class SqlAlchemyAnalysisUnitOfWork:
     jobs: SqlAlchemyAnalysisJobStore
     repositories: SqlAlchemyRepositoryStore
     graphs: SqlAlchemyGraphStore
+    outbox: SqlAlchemyAnalysisJobOutboxStore
 
 
 class SqlAlchemyAnalysisUnitOfWorkFactory:
@@ -34,4 +38,5 @@ class SqlAlchemyAnalysisUnitOfWorkFactory:
                 jobs=SqlAlchemyAnalysisJobStore(session),
                 repositories=SqlAlchemyRepositoryStore(session),
                 graphs=SqlAlchemyGraphStore(session),
+                outbox=SqlAlchemyAnalysisJobOutboxStore(session),
             )

@@ -359,9 +359,9 @@ def test_new_analysis_can_be_created_after_recovery(
     )
     assert job.id in _recover(store)
 
-    result = StartAnalysis(
-        SqlAlchemyRepositoryStore(db_session), store
-    ).start(job.repository_id)
+    result = StartAnalysis(SqlAlchemyRepositoryStore(db_session), store).start(
+        job.repository_id
+    )
 
     db_session.expunge_all()
     recovered = store.get_by_id(job.id)

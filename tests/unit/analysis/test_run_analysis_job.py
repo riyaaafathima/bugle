@@ -197,6 +197,7 @@ class FakeUnitOfWork:
     jobs: InMemoryJobs
     repositories: InMemoryRepositories
     graphs: InMemoryGraphs
+    outbox: object | None = None
 
 
 class FakeTransactions:
