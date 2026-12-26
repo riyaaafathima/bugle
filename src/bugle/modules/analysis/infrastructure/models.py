@@ -9,6 +9,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,6 +25,9 @@ from bugle.modules.analysis.domain.analysis_job import (
 )
 
 ACTIVE_JOB_INDEX = "uq_analysis_jobs_active_repository"
+OUTBOX_JOB_UNIQUE = "uq_analysis_job_outbox_analysis_job_id"
+OUTBOX_UNPUBLISHED_INDEX = "ix_analysis_job_outbox_unpublished"
+OUTBOX_LAST_ERROR_MAX_LENGTH = 1000
 
 
 def _values(enum: type[AnalysisJobStatus] | type[AnalysisStage]) -> list[str]:
@@ -93,4 +97,44 @@ Index(
     AnalysisJobModel.repository_id,
     unique=True,
     postgresql_where=text("status IN ('queued', 'running')"),
+)
+
+
+class AnalysisJobOutboxModel(Base):
+    """Durable intent to dispatch one analysis job.
+
+    ``published_at IS NULL`` means the event is still pending. Deleting the
+    analysis job cascades to this row, matching graph-snapshot foreign keys.
+    """
+
+    __tablename__ = "analysis_job_outbox"
+    __table_args__ = (
+        UniqueConstraint("analysis_job_id", name=OUTBOX_JOB_UNIQUE),
+        CheckConstraint(
+            "attempts >= 0",
+            name="ck_analysis_job_outbox_attempts_non_negative",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    analysis_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey(
+            "analysis_jobs.id",
+            ondelete="CASCADE",
+            name="fk_analysis_job_outbox_analysis_job_id_analysis_jobs",
+        )
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(OUTBOX_LAST_ERROR_MAX_LENGTH))
+
+
+Index(
+    OUTBOX_UNPUBLISHED_INDEX,
+    AnalysisJobOutboxModel.next_attempt_at,
+    AnalysisJobOutboxModel.created_at,
+    AnalysisJobOutboxModel.id,
+    postgresql_where=text("published_at IS NULL"),
 )
