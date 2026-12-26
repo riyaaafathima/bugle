@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     republish_batch_size: int = Field(default=50, ge=1)
     republish_grace_period_seconds: int = Field(default=60, ge=0)
     republish_dispatch_cooldown_seconds: int = Field(default=300, ge=1)
+    # Conservative provisional default: clone is capped at 120s, Redis visibility
+    # is 3600s, and later stages have no measured healthy duration yet. 30 minutes
+    # sits above the Git budget and below visibility, so a crashed worker is
+    # failed without treating a still-heartbeating long stage as lost. Lower it
+    # only after healthy stage durations are measured.
+    stale_running_threshold_seconds: int = Field(default=1800, ge=1)
+    stale_running_recovery_batch_size: int = Field(default=50, ge=1)
 
 
 @lru_cache

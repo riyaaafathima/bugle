@@ -7,6 +7,11 @@ from bugle.modules.analysis.application.exceptions import (
 )
 from bugle.modules.analysis.application.failures import JobFailure, classify_failure
 from bugle.modules.analysis.application.get_analysis_job import GetAnalysisJob
+from bugle.modules.analysis.application.recover_stale_running_jobs import (
+    RecoverStaleRunningJobs,
+    RecoverStaleRunningJobsResult,
+    StaleRunningJobRecovery,
+)
 from bugle.modules.analysis.application.republish_queued_jobs import (
     QueuedJobReservation,
     RepublishQueuedJobs,
@@ -33,9 +38,12 @@ __all__ = [
     "GetAnalysisJob",
     "JobFailure",
     "QueuedJobReservation",
+    "RecoverStaleRunningJobs",
+    "RecoverStaleRunningJobsResult",
     "RepublishQueuedJobs",
     "RepublishResult",
     "RunAnalysisJob",
+    "StaleRunningJobRecovery",
     "StartAnalysis",
     "StartAnalysisResult",
     "classify_failure",

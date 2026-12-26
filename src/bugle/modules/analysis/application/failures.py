@@ -45,6 +45,10 @@ DISCOVERY_FAILED = JobFailure(
 INTERNAL_ERROR = JobFailure(
     "internal_error", "An internal error occurred while analysing the repository."
 )
+WORKER_LOST = JobFailure(
+    "worker_lost",
+    "The analysis worker stopped reporting heartbeats and the job was marked failed.",
+)
 
 # Subclasses must precede their base classes.
 _FAILURES: tuple[

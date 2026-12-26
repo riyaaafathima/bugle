@@ -11,6 +11,9 @@ from bugle.modules.analysis.infrastructure.queued_job_reservation import (
 from bugle.modules.analysis.infrastructure.run_analysis_job import (
     build_run_analysis_job,
 )
+from bugle.modules.analysis.infrastructure.stale_running_job_recovery import (
+    SqlAlchemyStaleRunningJobRecovery,
+)
 from bugle.modules.analysis.infrastructure.unit_of_work import (
     SqlAlchemyAnalysisUnitOfWork,
     SqlAlchemyAnalysisUnitOfWorkFactory,
@@ -23,5 +26,6 @@ __all__ = [
     "SqlAlchemyAnalysisUnitOfWork",
     "SqlAlchemyAnalysisUnitOfWorkFactory",
     "SqlAlchemyQueuedJobReservation",
+    "SqlAlchemyStaleRunningJobRecovery",
     "build_run_analysis_job",
 ]

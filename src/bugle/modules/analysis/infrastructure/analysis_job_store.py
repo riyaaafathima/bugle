@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from bugle.modules.analysis.application.exceptions import ActiveAnalysisJobExistsError
+from bugle.modules.analysis.application.failures import WORKER_LOST
 from bugle.modules.analysis.domain import (
     ACTIVE_STATUSES,
     AnalysisJob,
@@ -224,6 +225,70 @@ class SqlAlchemyAnalysisJobStore:
             .execution_options(synchronize_session="fetch")
         )
         return job_ids
+
+    def recover_stale_running(
+        self,
+        *,
+        stale_threshold: timedelta,
+        limit: int,
+    ) -> Sequence[UUID]:
+        """Fail a bounded batch of stale running jobs.
+
+        Eligibility uses PostgreSQL ``now()``: a running job is stale when
+        ``heartbeat_at`` is older than ``stale_threshold``, or when
+        ``heartbeat_at`` is null. Null heartbeats are eligible because the job
+        cannot demonstrate liveness; ``started_at`` is not used as a substitute.
+
+        Rows are locked with ``FOR UPDATE SKIP LOCKED``. The subsequent update
+        rechecks running status and staleness so a concurrent heartbeat, stage
+        change or completion cannot be overwritten, and two recovery processes
+        cannot fail the same job.
+        """
+        stale_before = func.now() - stale_threshold
+        stale_heartbeat = or_(
+            AnalysisJobModel.heartbeat_at.is_(None),
+            AnalysisJobModel.heartbeat_at < stale_before,
+        )
+        eligible = (
+            select(AnalysisJobModel.id)
+            .where(
+                AnalysisJobModel.status == AnalysisJobStatus.RUNNING,
+                stale_heartbeat,
+            )
+            .order_by(
+                AnalysisJobModel.heartbeat_at.asc().nulls_first(),
+                AnalysisJobModel.id,
+            )
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        )
+        job_ids = tuple(self._session.scalars(eligible))
+        if not job_ids:
+            return ()
+        recovered = tuple(
+            self._session.scalars(
+                update(AnalysisJobModel)
+                .where(
+                    AnalysisJobModel.id.in_(job_ids),
+                    AnalysisJobModel.status == AnalysisJobStatus.RUNNING,
+                    stale_heartbeat,
+                )
+                .values(
+                    status=AnalysisJobStatus.FAILED,
+                    error_code=WORKER_LOST.code,
+                    error_message=WORKER_LOST.message,
+                    finished_at=func.greatest(
+                        func.now(),
+                        AnalysisJobModel.started_at,
+                        AnalysisJobModel.created_at,
+                    ),
+                )
+                .returning(AnalysisJobModel.id)
+                .execution_options(synchronize_session="fetch")
+            )
+        )
+        recovered_ids = set(recovered)
+        return tuple(job_id for job_id in job_ids if job_id in recovered_ids)
 
     def get_latest_by_repository_id(self, repository_id: UUID) -> AnalysisJob | None:
         statement = (
